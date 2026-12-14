@@ -104,9 +104,11 @@ Identity:
   (stop the server and edit `world.json`).
 - **Per-address limits are blunt.** Many people behind one address share a
   budget; one person with many addresses gets many budgets.
-- **Only the room's owner field guards a room.** Lose the browser's key (it
-  lives in local storage, one per site) and the room is orphaned. There is no
-  key export, recovery or rotation yet.
+- **Your key is a file you must look after.** It lives in the browser's local
+  storage, one per site. The 🔑 panel exports it as a line of text and imports
+  it elsewhere, so you can be one person across browsers and copies of the
+  page, and keep a backup. Anyone who gets that text is you; there is no
+  password on it, no rotation and no recovery if you lose it without a backup.
 - **No server-to-server trust.** Nothing verifies that a linked room is what
   it was yesterday. A link is a link.
 - **`gen/daemon.js` is not safe to run against a public server as is.** It

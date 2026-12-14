@@ -132,6 +132,25 @@
                 white-space: pre-line; }
   @media (pointer: coarse) { #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
 
+  /* key panel: export / import your identity */
+  #keypanel { position: fixed; top: 40px; left: 10px; width: min(440px, calc(100vw - 20px));
+              box-sizing: border-box; background: rgba(10,14,20,.97); border: 1px solid #456;
+              border-radius: 8px; padding: 12px 14px; color: #cde; display: none; z-index: 25;
+              font: 12px/1.5 ui-monospace, Menlo, monospace; }
+  #keypanel.open { display: block; }
+  #keypanel h4 { margin: 10px 0 4px; font-size: 12px; color: #9ab; font-weight: normal;
+                 text-transform: uppercase; letter-spacing: .05em; }
+  #keypanel button { background: #2a4a8a; color: #fff; border: 1px solid #567; padding: 4px 10px;
+                     cursor: pointer; font: inherit; border-radius: 4px; margin-right: 6px; }
+  #keypanel button.plain { background: #333; border-color: #555; color: #ddd; }
+  #keypanel textarea { width: 100%; height: 64px; box-sizing: border-box; background: #111;
+                       color: #ddd; border: 1px solid #333; padding: 6px; font: inherit;
+                       resize: vertical; margin-bottom: 6px; }
+  #keypanel .dim { color: #89a; }
+  #keypanel .warn { color: #fc9; }
+  #keypanel code { color: #fff; }
+  @media (pointer: coarse) { #keypanel { font-size: 14px; } #keypanel button { padding: 8px 14px; } }
+
   #toast { position: fixed; top: 76px; left: 50%; transform: translateX(-50%);
            background: rgba(45,12,12,.95); border: 1px solid #a55; color: #fdd;
            padding: 8px 16px; border-radius: 8px; z-index: 30; display: none;
@@ -147,10 +166,28 @@
          title="the room you are in. type a room address (or just a room name) and press enter"
          placeholder="https://host:port/comm#room">
   <button type="submit" title="go to this room">go</button>
+  <button type="button" id="key_toggle" title="your key: move it to another browser or site">🔑</button>
 </form>
+<div id="keypanel">
+  <div>You are <code id="kp_id">…</code></div>
+  <div class="dim">Your key is who you are here: it is what owns your rooms. It lives only in
+    this browser, for this site. To be the same person in another browser, or on another
+    copy of this page, export it here and import it there.</div>
+  <h4>export</h4>
+  <button type="button" id="kp_copy">copy key</button>
+  <button type="button" id="kp_download" class="plain">save as file</button>
+  <div class="warn">Anyone who has this text can be you. Keep it like a password.</div>
+  <h4>import</h4>
+  <textarea id="kp_paste" spellcheck="false" autocapitalize="off" autocomplete="off"
+            placeholder="paste a key here (starts with meadow-key-v1.)"></textarea>
+  <button type="button" id="kp_import">use this key</button>
+  <button type="button" id="kp_undo" class="plain" style="display:none">switch back to the previous key</button>
+  <div id="kp_msg" class="dim"></div>
+  <div style="text-align:right;margin-top:6px"><button type="button" id="kp_close" class="plain" style="margin:0">close</button></div>
+</div>
 <div id="nav_status"></div>
 <div id="hud"></div>
-<div id="help">arrow keys / WASD (or touch-drag) · scroll zooms · ~ avatar shader · click ✎ to edit world</div>
+<div id="help">arrow keys / WASD (or touch-drag) · scroll zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
 
 <button id="wedit_toggle" title="toggle edit mode (e)">✎ edit</button>
 <div id="room_panel"></div>
@@ -569,6 +606,102 @@ async function init_identity() {
     }
 }
 init_identity()
+
+// ---------- key export / import ----------
+// The exported key is one line of text: "meadow-key-v1." + base64url(JSON of
+// { id, priv }), the same object we keep in localStorage. Importing checks
+// that the private key really belongs to the id, keeps the key it replaces
+// (one step of undo), and reloads so every part of the page uses the new one.
+const KEY_STORE = 'meadow_identity_v1', KEY_STORE_PREV = 'meadow_identity_v1_prev'
+const KEY_PREFIX = 'meadow-key-v1.'
+function b64u_text(str) { return b64u(new TextEncoder().encode(str)) }
+function b64u_decode(s) {
+    s = String(s).replace(/-/g, '+').replace(/_/g, '/')
+    while (s.length % 4) s += '='
+    return Uint8Array.from(atob(s), c => c.charCodeAt(0))
+}
+function export_key_text() {
+    const stored = localStorage.getItem(KEY_STORE)
+    return stored ? KEY_PREFIX + b64u_text(stored) : null
+}
+// Returns { id, priv } or throws an Error with a message fit to show.
+async function parse_key_text(text) {
+    text = String(text || '').replace(/\s+/g, '')
+    if (!text.startsWith(KEY_PREFIX)) throw new Error('that is not a meadow key (it should start with ' + KEY_PREFIX + ')')
+    let j
+    try { j = JSON.parse(new TextDecoder().decode(b64u_decode(text.slice(KEY_PREFIX.length)))) }
+    catch (e) { throw new Error('the key is damaged (part of it may be missing)') }
+    const p = j && j.priv
+    if (!p || p.kty !== 'EC' || p.crv !== 'P-256' || typeof p.d !== 'string'
+        || typeof p.x !== 'string' || typeof p.y !== 'string' || typeof j.id !== 'string')
+        throw new Error('the key is damaged (wrong contents)')
+    // the id must be the public half of this private key
+    const x = b64u_decode(p.x), y = b64u_decode(p.y)
+    const raw = new Uint8Array(65); raw[0] = 4; raw.set(x, 1 + 32 - x.length); raw.set(y, 33 + 32 - y.length)
+    if (b64u(raw) !== j.id) throw new Error('the key is damaged (its two halves do not match)')
+    try {
+        // and it must actually work: sign with the private half, verify with the public
+        const priv = await crypto.subtle.importKey('jwk', p, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
+        const pub = await crypto.subtle.importKey('raw', raw, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+        const msg = new TextEncoder().encode('meadow key check')
+        const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, msg)
+        if (!(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, sig, msg))) throw 0
+    } catch (e) { throw new Error('the key is damaged (it does not sign)') }
+    // keep only the fields a key needs
+    return { id: j.id, priv: { kty: 'EC', crv: 'P-256', d: p.d, x: p.x, y: p.y, ext: true, key_ops: ['sign'] } }
+}
+{
+    const panel = document.getElementById('keypanel')
+    const msg = document.getElementById('kp_msg')
+    const undo = document.getElementById('kp_undo')
+    const paste = document.getElementById('kp_paste')
+    const say = (text, bad) => { msg.textContent = text; msg.className = bad ? 'warn' : 'dim' }
+    const refresh = () => {
+        document.getElementById('kp_id').textContent = my_privkey ? me_pubkey.slice(0, 12) + '…'
+            : 'a guest (this browser cannot keep a key)'
+        undo.style.display = localStorage.getItem(KEY_STORE_PREV) ? '' : 'none'
+        say('')
+    }
+    document.getElementById('key_toggle').addEventListener('click', () => {
+        panel.classList.toggle('open'); if (panel.classList.contains('open')) refresh()
+    })
+    document.getElementById('kp_close').addEventListener('click', () => panel.classList.remove('open'))
+    // typing in the panel must not walk, zoom or open editors
+    for (const ev of ['keydown', 'keyup']) panel.addEventListener(ev, e => e.stopPropagation())
+    document.getElementById('kp_copy').addEventListener('click', async () => {
+        const text = export_key_text()
+        if (!text) return say('there is no key to export in this browser', true)
+        try { await navigator.clipboard.writeText(text); say('copied. paste it into the import box in the other browser.') }
+        catch (e) { paste.value = text; paste.select(); say('could not reach the clipboard: the key is in the box below, copy it from there.', true) }
+    })
+    document.getElementById('kp_download').addEventListener('click', () => {
+        const text = export_key_text()
+        if (!text) return say('there is no key to export in this browser', true)
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/plain' }))
+        a.download = 'meadow-key-' + me_pubkey.slice(0, 8) + '.txt'
+        a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+        say('saved. keep the file somewhere private.')
+    })
+    document.getElementById('kp_import').addEventListener('click', async () => {
+        let k
+        try { k = await parse_key_text(paste.value) } catch (e) { return say(e.message, true) }
+        if (k.id === me_pubkey) return say('that is the key you are already using.')
+        if (!window.confirm('Become ' + k.id.slice(0, 12) + '… on this site?\n\n'
+            + 'Your current key (' + String(me_pubkey).slice(0, 12) + '…) is kept, and you can switch back from this panel.')) return
+        const cur = localStorage.getItem(KEY_STORE)
+        if (cur) localStorage.setItem(KEY_STORE_PREV, cur)
+        localStorage.setItem(KEY_STORE, JSON.stringify(k))
+        location.reload()
+    })
+    undo.addEventListener('click', () => {
+        const prev = localStorage.getItem(KEY_STORE_PREV), cur = localStorage.getItem(KEY_STORE)
+        if (!prev) return
+        localStorage.setItem(KEY_STORE, prev)
+        if (cur) localStorage.setItem(KEY_STORE_PREV, cur)
+        location.reload()
+    })
+}
 async function sign_str(s) {
     return b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
         my_privkey, new TextEncoder().encode(s)))

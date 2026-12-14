@@ -39,6 +39,10 @@ somewhere else, type the address in the bar, or link straight to a room:
 
     https://dglittle.github.io/meadow/?at=https://your-host:61234/comm%23meadow
 
+Who you are is a key your browser makes on first visit; it is what owns your
+rooms. It is kept per site, so use 🔑 in the address bar to copy it to another
+browser or another copy of the page, or to save a backup.
+
 To join your world to someone else's, open ✎ edit, click a room edge, choose
 "room address…" and paste the address of the room that should be on that side.
 
