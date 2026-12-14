@@ -26,7 +26,6 @@
 const http = require('http')
 const fs   = require('fs')
 const path = require('path')
-const url  = require('url')
 
 const shelf_merge = require('./shelf-merge.js')
 
@@ -2930,7 +2929,8 @@ async function handle_message(sid, msg, ctx) {
 }
 
 const handle_request = async (req, res) => {
-    const u = url.parse(req.url, true)
+    let u
+    try { u = new URL(req.url, 'http://x') } catch (e) { res.writeHead(400); return res.end('bad url') }
     const t0 = Date.now()
     const ip = ip_of(req)
     if (LOG_REQUESTS) {
