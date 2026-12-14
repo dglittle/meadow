@@ -1,0 +1,121 @@
+# The meadow protocol
+
+Meadow is meant to work like the web. A **room** is a page, a **server** hosts
+rooms, and a **viewer** (such as `index.html` here) is a browser that can visit
+any room on any server. Anyone can run a server; anyone can write a viewer.
+
+This file is the contract between them. The reference server is `game.js`.
+
+## 1. Room addresses
+
+A room's address is the server's comm URL, a `#`, and the room's key:
+
+    https://test.bloop.monster:61234/comm#meadow
+
+A link from one room to another is either a full address or, for a room on
+the same server, just the key (`forest`). An address with no key means "this
+server's home room".
+
+## 2. A room is one JSON object
+
+    {
+      "N": 10,                       // the room is N x N tiles
+      "tiles": { "3,4": TILE, ... }, // keyed "x,y", 0,0 is top-left
+      "lib":   { "grass": { "src": "<GLSL>", "kind": "base" }, ... },
+      "north": LINK, "east": LINK, "south": LINK, "west": LINK,   // or null
+      "spawn": [5, 6],               // optional: where a visitor arriving by address stands
+      "owner": "<pubkey>", "access": "open",                      // see section 5
+      "users": { "<pubkey>": { "pos": { "x": 5.5, "y": 6.5, "t": <ms> }, ... } }
+    }
+
+- **TILE** is `{ "base": OBJ, "overlay": OBJ }` (overlay optional).
+- **OBJ** is one drawable thing. It names a shader by `src_id` (a key of
+  `lib`), or carries `src` (GLSL inline), or a flat `color`. Other fields the
+  reference viewer knows: `box` `[w, h]`, `walkable`, `obstacle_radius`, and
+  `door: { "room": LINK, "x": 3, "y": 4 }`.
+- **A shader** defines `vec4 user_main(vec2 uv)`, with `uv` running 0..1 over
+  the thing being drawn. Tiles, avatars and the world frame all use this one
+  contract.
+- **LINK** is a room address as in section 1.
+- **users** holds who is standing in the room. A viewer writes only its own
+  record, and refreshes `pos.t` while present; stale records are dropped.
+
+### The one rule that makes this a web
+
+**Ignore what you don't understand, and leave it alone.** A viewer or server
+must skip unknown fields and must not delete them. So anyone may add fields
+(`"music"`, `"weather"`, a new kind of OBJ) and the room still works
+everywhere: viewers that know the field use it, the rest show the room
+without it. The same room can look different through different viewers.
+
+### Edges are one-way links
+
+`east` says what this room shows to its east. The room over there need not
+link back, and two rooms may disagree about a shared corner. A viewer shows
+the four rooms a room links to as live previews, and for each diagonal it
+asks both neighbours (the north room's `east`, the east room's `north`) and
+may show either or both. The reference viewer splits the corner along a
+diagonal seam.
+
+## 3. Sync: shelf
+
+Room state is a [shelf](https://github.com/dglittle/shelf): the JSON value
+plus a version tree of the same shape, written `[value, version]`. Merging two
+shelves is deterministic: per key, the higher version wins. A **change** is a
+partial shelf holding just the keys that changed. `shelf-merge.js` is the
+whole algorithm (about 70 lines); `shelf_merge(shelf, change)` applies a change
+and returns what actually changed, or null.
+
+Setting a key to `null` deletes it.
+
+## 4. Talking to a server
+
+A server has one comm URL (say `https://host/comm`) carrying every room it
+hosts. It must send `access-control-allow-origin: *` and answer `OPTIONS`,
+because viewers are pages served from somewhere else. A viewer served over
+https can only reach https servers (browsers block the mix), except
+`http://localhost`.
+
+**`GET <comm>/stream`** is a server-sent event stream. Each event is JSON:
+
+    { "op": "hello", "sid": "s_abc", "home": "meadow" }    // first; home is optional
+    { "op": "snapshot", "key": "meadow", "shelf": [value, version] }
+    { "op": "change",   "key": "meadow", "change": [value, version] }
+    { "op": "reject",   "key": "meadow", "why": "...", "shelf": [value, version] }
+
+A snapshot of `[null, null]` means there is no such room. On `reject`, replace
+your local copy of that room with the shelf given.
+
+**`POST <comm>`** with body `{ "sid": "s_abc", "msgs": [MSG, ...] }`:
+
+    { "op": "subscribe",   "keys": ["meadow", "forest"] }
+    { "op": "unsubscribe", "keys": ["forest"] }
+    { "op": "merge", "key": "meadow", "change": [value, version] }             // unsigned
+    { "op": "merge", "key": "meadow", "change_json": "<the change, as a string>",
+      "sig": "<base64url>", "pub": "<base64url>" }                             // signed
+
+After `subscribe` the server sends a snapshot of each room, then changes as
+they happen. A merge is applied, then broadcast to everyone subscribed.
+
+## 5. Identity and who may write
+
+A visitor is an ECDSA P-256 key pair made by the viewer and kept by it. The
+public key (raw, base64url) is the visitor's id on every server: there are no
+accounts. A signed merge signs the exact `change_json` string with SHA-256.
+
+What a server accepts is its own business. The reference server's rules:
+anyone may write their own `users[<their pubkey>]` record; a room with no
+owner can be claimed by setting `owner` to your key; `access` is `open`
+(anyone edits), `owner` (only the owner) or `capture` (tiles and edges can be
+taken and are then locked for `capture_secs`).
+
+## 6. Known gaps
+
+- **A signature does not name the server or room it was made for.** A hostile
+  server could replay a change you signed there against a room you own on
+  another server. Until the signed string includes the room address, do not
+  edit worlds on servers you do not trust with the key you use at home.
+- A room's shaders run on the visitor's GPU. A heavy shader can make a viewer
+  slow; a viewer may refuse or time out shaders it does not like.
+- There is no directory of servers. You find rooms the way you find web pages:
+  someone links to them.

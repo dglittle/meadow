@@ -15,7 +15,7 @@
 //                            { sid, op: 'merge', key, change }
 //
 // Server-emitted events on the SSE stream (default 'message' event):
-//   { sid: '<assigned>', op: 'hello' }              (first event after connect)
+//   { sid: '<assigned>', op: 'hello', home: '<room key>' }   (first event after connect)
 //   { key, op: 'snapshot', shelf: [val, ver] }     (after subscribe)
 //   { key, op: 'change',   change: [val, ver] }    (broadcast)
 //
@@ -31,6 +31,8 @@ const url  = require('url')
 const shelf_merge = require('./shelf-merge.js')
 
 const PORT = process.env.PORT ? +process.env.PORT : 8080
+// The room a viewer lands in when an address names this server but no room.
+const HOME_ROOM = process.env.HOME_ROOM || 'meadow'
 
 // rooms: pubkey -> { shelf, subscribers: Set<sid> }
 const rooms = new Map()
@@ -2688,7 +2690,7 @@ const handle_request = async (req, res) => {
         const sid = new_sid()
         const sess = { res, subs: new Set() }
         sessions.set(sid, sess)
-        res.write(`data: ${JSON.stringify({ op: 'hello', sid })}\n\n`)
+        res.write(`data: ${JSON.stringify({ op: 'hello', sid, home: HOME_ROOM })}\n\n`)
         // heartbeat to keep proxies / client alive
         const hb = setInterval(() => { try { res.write(`: heartbeat\n\n`) } catch (e) {} }, 20000)
         req.on('close', () => {

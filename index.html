@@ -8,7 +8,7 @@
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
                font-family: ui-monospace, Menlo, monospace; color: #ddd; }
   #stage { position: fixed; inset: 0; touch-action: none; }
-  #hud { position: fixed; top: 8px; left: 10px; font-size: 12px; opacity: .8;
+  #hud { position: fixed; top: 38px; left: 10px; font-size: 12px; opacity: .8;
          pointer-events: none; text-shadow: 0 0 4px #000; }
   #help { position: fixed; bottom: 8px; left: 10px; font-size: 12px; opacity: .6;
           text-shadow: 0 0 4px #000; }
@@ -115,7 +115,24 @@
   }
 
   /* toast: access-control rejections and other transient notices */
-  #toast { position: fixed; top: 46px; left: 50%; transform: translateX(-50%);
+  /* address bar: the room you are in is a URL */
+  #nav { position: fixed; top: 6px; left: 10px; right: 84px; display: flex; gap: 4px;
+         z-index: 21; align-items: center; max-width: 720px; }
+  #nav input { flex: 1; min-width: 0; background: rgba(12,14,18,.85); color: #dde;
+               border: 1px solid #456; border-radius: 12px; padding: 4px 12px;
+               font: 12px ui-monospace, Menlo, monospace; outline: none; }
+  #nav input:focus { border-color: #5af; background: rgba(12,14,18,.97); }
+  #nav button { background: rgba(20,20,20,.8); color: #ccc; border: 1px solid #555;
+                border-radius: 12px; padding: 4px 10px; cursor: pointer;
+                font: 12px ui-monospace, Menlo, monospace; }
+  #nav button:hover { background: rgba(40,40,40,.9); }
+  #nav_status { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+                color: #9ab; font: 13px ui-monospace, Menlo, monospace; text-align: center;
+                pointer-events: none; text-shadow: 0 0 6px #000; z-index: 5;
+                white-space: pre-line; }
+  @media (pointer: coarse) { #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
+
+  #toast { position: fixed; top: 76px; left: 50%; transform: translateX(-50%);
            background: rgba(45,12,12,.95); border: 1px solid #a55; color: #fdd;
            padding: 8px 16px; border-radius: 8px; z-index: 30; display: none;
            font: 13px ui-monospace, Menlo, monospace; max-width: 80vw; }
@@ -124,6 +141,14 @@
 </head>
 <body>
 <canvas id="stage"></canvas>
+<form id="nav" autocomplete="off">
+  <button type="button" id="nav_back" title="back">←</button>
+  <input id="nav_url" type="text" spellcheck="false" autocapitalize="off" autocorrect="off"
+         title="the room you are in. type a room address (or just a room name) and press enter"
+         placeholder="https://host:port/comm#room">
+  <button type="submit" title="go to this room">go</button>
+</form>
+<div id="nav_status"></div>
 <div id="hud"></div>
 <div id="help">arrow keys / WASD (or touch-drag) · scroll zooms · ~ avatar shader · click ✎ to edit world</div>
 
@@ -264,6 +289,7 @@ class Server {
         }
         es.onerror = (e) => {
             console.warn('[comm err]', this.comm_url, e)
+            this.errored = true
             // EventSource auto-reconnects; on reconnect we'll get a new sid,
             // so flush state by re-subscribing to everything.
             this.sid = null
@@ -274,6 +300,11 @@ class Server {
     _handle(msg) {
         if (msg.op === 'hello') {
             this.sid = msg.sid
+            this.errored = false
+            // Optional: the server's front-door room, used when an address
+            // names a server but no room.
+            if (typeof msg.home === 'string' && msg.home) this.home = msg.home
+            if (typeof on_server_hello === 'function') on_server_hello(this)
             // (re-)subscribe to everything we care about
             const all = [...this.subs, ...this.pending_subs]
             this.pending_subs = []
@@ -288,6 +319,7 @@ class Server {
             // would wipe any optimistic local state (e.g. a room we just
             // created) at a bumped version — leaving us dark and deaf to
             // every later broadcast. Bit us on phone room-creation.
+            this._room(msg.key).answered = true
             if (!msg.shelf || (msg.shelf[0] == null && msg.shelf[1] == null)) return
             const r = this._room(msg.key)
             shelf_merge(r.shelf, msg.shelf)
@@ -533,28 +565,169 @@ function esc_html(s) {
     return String(s).replace(/[&<>"']/g, c =>
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 }
-// Comm endpoint resolution, in priority order:
-//   1. ?comm=<url> query param — explicit override (testing, alt servers).
-//   2. Hosted default: when this page is served from bloop.monster (S3
-//      static hosting can't run the game server), comm lives on the EC2
-//      box. Must be https — the page is https and browsers block
-//      mixed-content EventSource/fetch. Port 61234: the box's inbound
-//      ports >60000 are known-open.
-//   3. Local default: same origin as the page (node game.js serves both).
+// The reference server the static-hosted copies of this page start at.
 const HOSTED_COMM_URL = 'https://test.bloop.monster:61234/comm'
-const initial_comm_url = (() => {
-    const q = new URLSearchParams(location.search).get('comm')
-    if (q) return abs_url(q)
+const DEFAULT_HOME_KEY = 'meadow' // used when a server doesn't name its home
+
+// ---------- addresses: every room is a URL ------------------------------------
+// A room's address is "<comm-url>#<room-key>", e.g.
+//   https://test.bloop.monster:61234/comm#meadow
+// The same form is what rooms store in north/east/south/west and in doors
+// to point at rooms on OTHER servers. So the viewer is a little browser:
+// the address bar shows where you are, you can type an address to go
+// there, and walking across a border follows a link.
+function room_url(comm_url, key) { return comm_url + '#' + key }
+
+// Parse what a person typed (or a link). Returns { comm_url, key } where key
+// may be null ("this server's home"), or null if it makes no sense.
+//   "forest"                        → a room on the server we're on
+//   "#forest"                       → same
+//   "example.com:61234"             → https://example.com:61234/comm, home
+//   "https://example.com/comm#cave" → exactly that
+function parse_room_url(text, base_comm) {
+    text = String(text || '').trim()
+    if (!text) return null
+    let cu = text, key = null
+    const h = text.indexOf('#')
+    if (h >= 0) { cu = text.slice(0, h); key = text.slice(h + 1) || null }
+    if (!cu) return key ? { comm_url: base_comm, key } : null
+    if (h < 0 && /^[A-Za-z0-9_-]{1,100}$/.test(cu) && cu !== 'localhost')
+        return { comm_url: base_comm, key: cu }
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(cu))
+        cu = (/^(localhost|127\.|\[::1\])/.test(cu) ? 'http://' : 'https://') + cu
+    let u
+    try { u = new URL(cu) } catch (e) { return null }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+    if (u.pathname === '/' || u.pathname === '') u.pathname = '/comm'
+    u.hash = ''
+    return { comm_url: u.toString().replace(/\/$/, ''), key }
+}
+
+// Where to start, in priority order:
+//   1. ?at=<room address>  — what the address bar writes; shareable.
+//   2. ?comm=<url>         — older form: a server, at its home room.
+//   3. Hosted default: when this page is served from a static host
+//      (bloop.monster, github.io) there is no game server at this origin,
+//      so start at the reference server. It must be https — the page is
+//      https and browsers block mixed-content EventSource/fetch.
+//   4. Local default: same origin as the page (node game.js serves both).
+function default_comm_url() {
     if (/(^|\.)(bloop\.monster|github\.io)$/.test(location.hostname)) return HOSTED_COMM_URL
     return abs_url('/comm')
-})()
+}
+function start_ref_from_location() {
+    const q = new URLSearchParams(location.search)
+    const base = default_comm_url()
+    const at = q.get('at')
+    if (at) { const r = parse_room_url(at, base); if (r) return r }
+    const c = q.get('comm')
+    if (c) { const r = parse_room_url(abs_url(c), base); if (r) return { comm_url: r.comm_url, key: null } }
+    return { comm_url: base, key: null }
+}
+const _start_ref = start_ref_from_location()
+const initial_comm_url = _start_ref.comm_url
 let current_comm_url = initial_comm_url
-let current_room_key = 'meadow'
+let current_room_key = _start_ref.key || DEFAULT_HOME_KEY
+// True while we're showing DEFAULT_HOME_KEY only because the server hasn't
+// told us its real home yet (see on_server_hello).
+let home_pending = !_start_ref.key
+// Set when we arrive somewhere by address (not by walking): once the room
+// loads, stand at its `spawn` field or its middle.
+let spawn_pending = !!_start_ref.key
 // Spawn just SOUTH of the house door — (5,5) is the door tile itself and
 // would teleport every fresh player straight into the lab before their
 // first frame. Here they start on grass, facing the house.
 let player = { x: 5.5, y: 6.5 } // tile coordinates within current room
 function current_room() { return room_get(current_comm_url, current_room_key) }
+
+function on_server_hello(srv) {
+    if (home_pending && srv.comm_url === current_comm_url) {
+        home_pending = false
+        if (srv.home && srv.home !== current_room_key) {
+            current_room_key = srv.home
+            spawn_pending = true
+        }
+    }
+}
+
+// Go to a room by address. Like a browser: we switch at once and show
+// "connecting…" / "can't reach" / "no room here" in place of the page.
+// push=true adds a history entry so the back button returns here.
+function go_to(ref, push) {
+    if (!ref || !ref.comm_url) return
+    const srv = server_get(ref.comm_url)
+    const key = ref.key || srv.home || DEFAULT_HOME_KEY
+    if (ref.comm_url === current_comm_url && key === current_room_key) return
+    current_comm_url = ref.comm_url
+    current_room_key = key
+    home_pending = !ref.key && !srv.home && !srv.sid
+    spawn_pending = true
+    in_game.active = false
+    cam.transition = null
+    room_get(current_comm_url, current_room_key)
+    if (push) {
+        history.pushState(null, '', page_url_for_current())
+        _addr_synced = room_url(current_comm_url, current_room_key)
+        nav_url.value = _addr_synced
+    }
+}
+
+function page_url_for_current() {
+    const u = new URL(location.href)
+    u.search = ''
+    u.hash = ''
+    u.searchParams.set('at', room_url(current_comm_url, current_room_key))
+    return u.toString()
+}
+
+// Keep the address bar and the page URL equal to where we are. Walking
+// across a border or through a door REPLACES the history entry (a walk
+// shouldn't fill the back button); typing an address PUSHES one.
+const nav_url = document.getElementById('nav_url')
+const nav_status = document.getElementById('nav_status')
+let _addr_synced = null
+function sync_address() {
+    if (home_pending) return
+    const here = room_url(current_comm_url, current_room_key)
+    if (here === _addr_synced) return
+    _addr_synced = here
+    if (document.activeElement !== nav_url) nav_url.value = here
+    try { history.replaceState(null, '', page_url_for_current()) } catch (e) {}
+}
+function update_nav_status() {
+    const srv = servers.get(current_comm_url)
+    const room = srv && srv.rooms.get(current_room_key)
+    let text = ''
+    if (!srv || !srv.sid) {
+        text = (srv && srv.errored) ? "can't reach " + current_comm_url + '\n(still trying…)'
+                                    : 'connecting to ' + current_comm_url + ' …'
+    } else if (!room || !room.shelf[0]) {
+        text = (room && room.answered) ? 'no room called "' + current_room_key + '" here'
+                                       : 'loading ' + current_room_key + ' …'
+    }
+    if (nav_status.textContent !== text) nav_status.textContent = text
+}
+document.getElementById('nav').addEventListener('submit', (e) => {
+    e.preventDefault()
+    const ref = parse_room_url(nav_url.value, current_comm_url)
+    if (!ref) { show_toast('not a room address: ' + nav_url.value); return }
+    if (location.protocol === 'https:' && ref.comm_url.startsWith('http://')
+        && !/^http:\/\/(localhost|127\.|\[::1\])/.test(ref.comm_url))
+        show_toast('this page is https, so the browser will likely block an http server')
+    nav_url.blur()
+    go_to(ref, true)
+})
+nav_url.addEventListener('focus', () => nav_url.select())
+nav_url.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { nav_url.value = _addr_synced || ''; nav_url.blur() }
+    e.stopPropagation() // typing an address must not walk, zoom or open editors
+})
+nav_url.addEventListener('keyup', (e) => e.stopPropagation())
+document.getElementById('nav_back').addEventListener('click', () => history.back())
+addEventListener('popstate', () => {
+    const ref = start_ref_from_location()
+    go_to(ref, false)
+})
 
 // ---------- input ------------------------------------------------------------
 
@@ -570,6 +743,7 @@ function _dir_for_key(k) {
     return null
 }
 addEventListener('keydown', e => {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return
     const k = e.key.toLowerCase()
     keys[k] = true
     if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault()
@@ -2917,6 +3091,23 @@ function wedit_build_pick_room_grid() {
         sw.addEventListener('click', () => wedit_apply_neighbor(key))
         pick_room_grid.appendChild(sw)
     }
+    // 🔗 link by address — any room on any server
+    {
+        const sw = document.createElement('div')
+        sw.className = 'swatch'
+        const c = document.createElement('canvas'); c.width = 130; c.height = 130
+        const ctx = c.getContext('2d')
+        ctx.fillStyle = '#101820'; ctx.fillRect(0, 0, 130, 130)
+        ctx.strokeStyle = '#345'; ctx.strokeRect(4, 4, 122, 122)
+        ctx.fillStyle = '#5af'; ctx.font = '40px monospace'
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+        ctx.fillText('🔗', 65, 63)
+        const lbl = document.createElement('div'); lbl.className = 'name'
+        lbl.textContent = 'room address…'
+        sw.appendChild(c); sw.appendChild(lbl)
+        sw.addEventListener('click', wedit_link_by_address)
+        pick_room_grid.appendChild(sw)
+    }
     // ➕ new room — create, seed, claim, and link (see wedit_create_room)
     {
         const sw = document.createElement('div')
@@ -2942,6 +3133,21 @@ function wedit_apply_neighbor(key) {
     const change = shelf_merge(cur.shelf, { [wedit_pick_dir]: key })
     if (change) server_get(cur.comm_url).merge(cur.key, change)
     wedit_set_mode('tile')
+}
+
+// Link this room's edge to any room by address. Rooms on this server are
+// stored as a bare key, rooms elsewhere as "<comm-url>#<key>". The other
+// room doesn't have to link back (and its owner may never do so): edges
+// are one-way links, like on the web.
+function wedit_link_by_address() {
+    const text = window.prompt('Address of the room to the ' + wedit_pick_dir
+        + ' (like https://host:61234/comm#room):')
+    if (!text) return
+    const cur = current_room()
+    const ref = parse_room_url(text, cur.comm_url)
+    if (!ref) { show_toast('not a room address: ' + text); return }
+    if (!ref.key) { show_toast('add the room name after a #, like …/comm#meadow'); return }
+    wedit_apply_neighbor(ref.comm_url === cur.comm_url ? ref.key : room_url(ref.comm_url, ref.key))
 }
 
 // ── new room: create, seed, claim, and link in one flow ─────────────────
@@ -3489,6 +3695,22 @@ function tick() {
             my_motion.intensity + target_dir * rate * dt))
     }
 
+    // arrived by address: stand at the room's spawn point (or its middle)
+    // once it has loaded. Landing on a door must not fire it.
+    if (spawn_pending) {
+        const sv = current_room().shelf[0]
+        if (sv) {
+            spawn_pending = false
+            const sN = sv.N || 10
+            const sp = Array.isArray(sv.spawn) ? sv.spawn : [Math.floor(sN / 2), Math.floor(sN / 2)]
+            player.x = Math.max(0, Math.min(sN - 1, +sp[0] || 0)) + 0.5
+            player.y = Math.max(0, Math.min(sN - 1, +sp[1] || 0)) + 0.5
+            cam.x = player.x; cam.y = player.y
+            cam.transition = null
+            last_door_id = current_room_key + ':' + Math.floor(player.x) + ',' + Math.floor(player.y)
+        }
+    }
+
     // crossing room borders: hand off to neighbor and translate position
     const cur = current_room()
     const N = (cur.shelf[0] && cur.shelf[0].N) || 10
@@ -3544,8 +3766,13 @@ function tick() {
             const here_id = current_room_key + ':' + tx + ',' + ty
             if (here_id !== last_door_id) {
                 last_door_id = null
-                if (rt.door && rt.door.room) {
-                    current_room_key = rt.door.room
+                const door_ref = rt.door && rt.door.room
+                    && parse_neighbor(String(rt.door.room), current_room())
+                if (door_ref && door_ref.comm_url && door_ref.key) {
+                    // a door's `room` is a link like any other: a bare key
+                    // (same server) or "<comm-url>#<key>" (another server)
+                    current_comm_url = door_ref.comm_url
+                    current_room_key = door_ref.key
                     if (typeof rt.door.x === 'number') player.x = rt.door.x + 0.5
                     if (typeof rt.door.y === 'number') player.y = rt.door.y + 0.5
                     // Snap camera to destination — easing across a teleport
@@ -3840,6 +4067,8 @@ function tick() {
     }
 
     // hud
+    sync_address()
+    update_nav_status()
     const v = cur2.shelf[0]
     document.getElementById('hud').textContent =
         `${fps_text}  ` +

@@ -10,6 +10,13 @@ vec4 user_main(vec2 uv)
 Tiles can be stateful mini-games you walk into (there is a Pong one). The page
 has an editor for tile shaders, your avatar shader and the world itself.
 
+It works like a small web. Every room is a URL, the page is a browser for
+rooms, and anyone can host a server. The address bar at the top shows the room
+you are in; type another room's address to go there. Each room links to the
+rooms on its four sides, on any server, and you see those as live previews and
+walk across. [PROTOCOL.md](PROTOCOL.md) is the contract for writing your own
+server or viewer.
+
 **Play:** https://dglittle.github.io/meadow/
 
 ## How it is put together
@@ -18,6 +25,7 @@ has an editor for tile shaders, your avatar shader and the world itself.
 | --- | --- |
 | `index.html` | the whole client, one file (WebGL, no build step) |
 | `game.js` | the game server, plain Node, no dependencies |
+| `PROTOCOL.md` | the room JSON, the sync and the wire format |
 | `shelf-merge.js` | [shelf](https://github.com/dglittle/shelf), the small CRDT that syncs rooms (vendored) |
 | `test_*.js`, `inspect.js` | scripts that test or inspect a running server |
 | `gen/` | optional: a daemon that writes shaders with an AI when a player asks for one |
@@ -25,10 +33,13 @@ has an editor for tile shaders, your avatar shader and the world itself.
 The client is static, so GitHub Pages serves it straight from this repo. The
 server cannot run on GitHub: it holds the live world in memory, pushes changes
 to players over server-sent events, and saves to `world.json`. The Pages copy
-talks to a server at `https://test.bloop.monster:61234/comm`. To point the page
-at another server, add `?comm=<url>`:
+starts at the server `https://test.bloop.monster:61234/comm`. To start
+somewhere else, type the address in the bar, or link straight to a room:
 
-    https://dglittle.github.io/meadow/?comm=https://your-host:61234/comm
+    https://dglittle.github.io/meadow/?at=https://your-host:61234/comm%23meadow
+
+To join your world to someone else's, open ✎ edit, click a room edge, choose
+"room address…" and paste the address of the room that should be on that side.
 
 ## Run it yourself
 
@@ -42,6 +53,8 @@ Environment variables:
 - `CERT_DIR`: a folder holding `privkey.pem` and `fullchain.pem`. If they are
   readable the server speaks https, which a page served over https needs.
   Otherwise it falls back to plain http.
+- `HOME_ROOM`: the room a visitor lands in when an address names your server
+  but no room (default `meadow`).
 - `WORLD_FILE`: where the world is saved (default `world.json` next to
   `game.js`). Delete it to start again from the seed world in the code.
 
