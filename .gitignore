@@ -1,0 +1,8 @@
+world.json
+world.json.tmp
+world.json.bak*
+server.log
+gen-config.json
+gen-usage.jsonl
+*.pem
+node_modules/

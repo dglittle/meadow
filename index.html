@@ -1,0 +1,4129 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>game world</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+               font-family: ui-monospace, Menlo, monospace; color: #ddd; }
+  #stage { position: fixed; inset: 0; touch-action: none; }
+  #hud { position: fixed; top: 8px; left: 10px; font-size: 12px; opacity: .8;
+         pointer-events: none; text-shadow: 0 0 4px #000; }
+  #help { position: fixed; bottom: 8px; left: 10px; font-size: 12px; opacity: .6;
+          text-shadow: 0 0 4px #000; }
+  #editor { position: fixed; top: 40px; right: 10px; width: 460px;
+            background: rgba(0,0,0,.85); border: 1px solid #555; padding: 8px;
+            font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+            display: none; z-index: 20; }
+  #editor.open { display: block; }
+  #editor textarea { width: 100%; height: 280px; background: #111; color: #ddd;
+                     border: 1px solid #333; padding: 6px; font: inherit;
+                     box-sizing: border-box; resize: vertical; }
+  #editor .row { display: flex; gap: 8px; margin-top: 6px; align-items: center; }
+  #editor button { background: #333; color: #ddd; border: 1px solid #555;
+                   padding: 4px 10px; cursor: pointer; font: inherit; }
+  #editor button:hover { background: #444; }
+  #editor .err { color: #f88; white-space: pre-wrap; max-height: 80px; overflow: auto; }
+
+  /* world-edit-mode toggle button at top-right */
+  #wedit_toggle { position: fixed; top: 8px; right: 10px; padding: 4px 10px;
+                  background: rgba(20,20,20,.8); color: #ccc; border: 1px solid #555;
+                  font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+                  cursor: pointer; z-index: 21; border-radius: 3px; }
+  #wedit_toggle:hover { background: rgba(40,40,40,.9); }
+  #wedit_toggle.on { background: #2a4a8a; color: #fff; }
+
+  /* full-screen world editor */
+  #wedit { position: fixed; inset: 0; background: rgba(0,0,0,.92);
+           display: none; z-index: 19;
+           font-family: ui-monospace, Menlo, monospace; color: #ddd; }
+  #wedit.open { display: block; }
+  #wedit .mode { position: absolute; inset: 0; display: none; padding: 50px;
+                 box-sizing: border-box; overflow: auto; }
+  #wedit .mode.active { display: block; }
+  #wedit .toolbar { position: absolute; top: 8px; left: 10px; right: 10px;
+                    display: flex; gap: 10px; align-items: center; font-size: 12px;
+                    color: #aaa; }
+  #wedit .toolbar .title { font-weight: bold; color: #5af; }
+  #wedit .toolbar button { background: #333; color: #ddd; border: 1px solid #555;
+                           padding: 3px 10px; cursor: pointer; font: inherit;
+                           border-radius: 3px; }
+  #wedit .toolbar button:hover { background: #444; }
+
+  /* mode_tile renders directly into the main #stage canvas — no HTML. */
+  #wedit_mode_tile { display: none; }
+  #wedit.open.tile-mode #wedit_mode_tile { display: none; }
+  /* Hide the ✎ edit button and toolbar back/close while in tile mode so
+     nothing competes with the shaders — Esc / e still close the editor. */
+  #wedit.open.tile-mode .toolbar { display: none; }
+  #wedit.open.tile-mode { background: transparent; pointer-events: none; }
+
+  /* mode_pick_tile: side-by-side base + overlay choosers */
+  #wedit_mode_pick_tile { display: flex; flex-direction: column; gap: 12px; }
+  #wedit_mode_pick_tile .columns { display: flex; gap: 30px; flex: 1;
+                                    justify-content: center; }
+  #wedit_mode_pick_tile .col { display: flex; flex-direction: column; gap: 8px;
+                                max-width: 420px; }
+  #wedit_mode_pick_tile h3 { margin: 0; font-size: 13px; color: #aaa;
+                              font-weight: normal; text-transform: uppercase;
+                              letter-spacing: 0.05em; }
+  #wedit_mode_pick_tile .grid { display: flex; flex-wrap: wrap; gap: 8px; }
+  .swatch { display: flex; flex-direction: column; align-items: center;
+            width: 80px; cursor: pointer; padding: 4px; border-radius: 4px;
+            border: 1px solid transparent; }
+  .swatch:hover { background: #222; }
+  .swatch.sel { border-color: #5af; background: #1a2333; }
+  .swatch canvas { width: 64px; height: 64px; image-rendering: pixelated;
+                   background: #000; border: 1px solid #333; }
+  .swatch .name { margin-top: 4px; font-size: 11px; opacity: 0.85;
+                  max-width: 80px; overflow: hidden; text-overflow: ellipsis;
+                  white-space: nowrap; }
+  .swatch.constructing { animation: constructing-pulse 1.2s ease-in-out infinite;
+                         cursor: default; }
+  @keyframes constructing-pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+
+  /* mode_pick_room: full grid of room thumbnails */
+  #wedit_mode_pick_room .grid { display: flex; flex-wrap: wrap; gap: 12px;
+                                 justify-content: center; }
+  #wedit_mode_pick_room .swatch { width: 140px; }
+  #wedit_mode_pick_room .swatch canvas { width: 130px; height: 130px; }
+
+  /* room panel: claim/access controls, shown in world-edit tile mode */
+  #room_panel { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+                background: rgba(10,14,20,.92); border: 1px solid #456;
+                border-radius: 8px; padding: 8px 14px; color: #cde;
+                font: 12px ui-monospace, Menlo, monospace; display: none;
+                z-index: 22; align-items: center; gap: 12px; }
+  #room_panel.show { display: flex; }
+  #room_panel button { background: #2a4a8a; color: #fff; border: 1px solid #567;
+                       padding: 3px 10px; cursor: pointer; font: inherit;
+                       border-radius: 4px; }
+  #room_panel button:hover { background: #35599f; }
+  #room_panel select, #room_panel input[type=number] {
+      background: #111; color: #ddd; border: 1px solid #333; font: inherit;
+      padding: 2px 4px; }
+  #room_panel .dim { color: #89a; }
+  #room_panel label { display: flex; align-items: center; gap: 4px; }
+
+  /* touch devices: fatter tap targets for the editor chrome */
+  @media (pointer: coarse) {
+    #wedit_toggle { padding: 10px 16px; font-size: 14px; }
+    #room_panel { padding: 12px 16px; font-size: 14px; }
+    #room_panel button { padding: 8px 14px; }
+    .swatch { width: 92px; }
+  }
+
+  /* toast: access-control rejections and other transient notices */
+  #toast { position: fixed; top: 46px; left: 50%; transform: translateX(-50%);
+           background: rgba(45,12,12,.95); border: 1px solid #a55; color: #fdd;
+           padding: 8px 16px; border-radius: 8px; z-index: 30; display: none;
+           font: 13px ui-monospace, Menlo, monospace; max-width: 80vw; }
+  #toast.show { display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hud"></div>
+<div id="help">arrow keys / WASD (or touch-drag) · scroll zooms · ~ avatar shader · click ✎ to edit world</div>
+
+<button id="wedit_toggle" title="toggle edit mode (e)">✎ edit</button>
+<div id="room_panel"></div>
+<div id="toast"></div>
+
+<div id="wedit">
+  <div class="toolbar">
+    <span class="title" id="wedit_title">edit</span>
+    <span id="wedit_subtitle"></span>
+    <span style="flex:1"></span>
+    <button id="wedit_back">back</button>
+    <button id="wedit_close">close</button>
+  </div>
+
+  <!-- mode: tile (rendered into main canvas, no DOM) -->
+  <div id="wedit_mode_tile" class="mode"></div>
+
+  <!-- mode: pick base/overlay for the tile -->
+  <div id="wedit_mode_pick_tile" class="mode">
+    <div class="columns">
+      <div class="col">
+        <h3>base</h3>
+        <div class="grid" id="pick_base_grid"></div>
+      </div>
+      <div class="col">
+        <h3>overlay</h3>
+        <div class="grid" id="pick_overlay_grid"></div>
+      </div>
+    </div>
+    <div id="pick_tile_jobs" style="text-align:center;margin-top:14px;font-size:12px;color:#9ac;min-height:1.2em"></div>
+  </div>
+
+  <!-- mode: pick a room (for cardinal neighbor) -->
+  <div id="wedit_mode_pick_room" class="mode">
+    <div class="grid" id="pick_room_grid"></div>
+    <div style="text-align:center;margin-top:12px">
+      <button id="pick_room_clear" style="background:#333;color:#ddd;border:1px solid #555;padding:6px 14px;cursor:pointer;font:inherit;border-radius:3px">no neighbor</button>
+    </div>
+  </div>
+</div>
+
+<div id="editor">
+  <div style="margin-bottom:6px">define <code>vec4 user_main(vec2 uv)</code> (and any helpers). uniforms: <code>u_time</code>, <code>u_resolution</code>. seam clipping is handled for you.</div>
+  <textarea id="editor_src" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="editor_apply">apply (⌘↵)</button>
+    <button id="editor_random">randomize</button>
+    <button id="editor_clear">use default dot</button>
+    <span id="editor_err" class="err"></span>
+  </div>
+</div>
+
+<script src="shelf-merge.js"></script>
+<script>
+// ============================================================================
+// game world — client
+//
+// State is a set of "rooms" addressed by URL. We hold a Map<url, Room> where
+// each Room is a shelf [val, ver] kept in sync with its server via SSE + POSTs.
+//
+// The player lives in one "current" room with floating-point (x,y) in tile
+// units. The view is centered on the player. When the view extends past the
+// current room's bounds we look up the relevant neighbor and draw it.
+//
+// The fun bit: the corner of 4 rooms isn't a single point of agreement.
+// `n.east` and `e.north` may be different rooms. We resolve this with a
+// diagonal seam emanating from the player's position through the current
+// room's corner — above the diagonal: north-room.east; below: east-room.north.
+// (And mirrored for the other 3 corners.) The seam is rendered in WebGL with
+// a fragment shader that picks the right room per-pixel.
+// ============================================================================
+
+// /shelf-merge.js exposes `shelf_merge` as a global (its CommonJS export is
+// guarded by `typeof module != 'undefined'`).
+
+// ---------- multiplexed comm + rooms registry --------------------------------
+//
+// Every room lives on some "server", identified by an absolute `comm` URL.
+// All rooms on a given server share ONE SSE connection and ONE POST endpoint
+// (the comm URL). Many rooms multiplex over the same channel, keyed by
+// pubkey. This keeps the per-origin HTTP connection count to ~2 (one SSE,
+// one POST in flight) regardless of how many rooms we observe.
+//
+// Each "Server" object owns: the SSE EventSource, a session id assigned by
+// the server, a Set of subscribed pubkeys, and a Map<pubkey, Room>. A Room
+// is just { shelf: [val, ver], comm_url, key }.
+//
+// Neighbor URLs in a room shelf come in two forms:
+//   - bare pubkey (e.g. "n")  → same comm URL as this room
+//   - "<comm-abs-url>#<pubkey>" → cross-server reference
+// So: same-comm rooms reference each other by key alone; cross-server uses
+// fully qualified addresses. (Implementation accepts either.)
+
+const servers = new Map() // comm_url -> Server
+
+function abs_url(u, base) {
+    try { return new URL(u, base || location.href).toString() } catch (e) { return null }
+}
+
+function parse_neighbor(neighbor, this_room) {
+    // returns { comm_url, key } or null
+    if (!neighbor) return null
+    if (neighbor.includes('#')) {
+        const [cu, key] = neighbor.split('#')
+        return { comm_url: abs_url(cu, this_room.comm_url), key }
+    }
+    return { comm_url: this_room.comm_url, key: neighbor }
+}
+
+class Server {
+    constructor(comm_url) {
+        this.comm_url = comm_url
+        this.sid = null
+        this.rooms = new Map() // pubkey -> Room
+        this.subs = new Set()  // pubkeys we've told the server we want
+        this.pending_subs = [] // queue of subscribes deferred until sid arrives
+        // Outbox model: any number of new merge() calls coalesce into
+        // pending_merges[key] via shelf_merge. Non-merge ops (subscribe
+        // / unsubscribe) queue separately. _flush() fires HTTP POSTs;
+        // up to MAX_IN_FLIGHT can be in flight at once. When in_flight
+        // is at the cap, new calls just accumulate into pending.
+        this.pending_merges = new Map()  // key -> coalesced UNSIGNED change (legacy/no-crypto)
+        this.pending_signed = new Map()  // key -> coalesced change, signed at fire time
+        this.pending_other  = []         // non-merge ops awaiting flush
+        this.in_flight      = 0
+        this._connect()
+    }
+
+    _connect() {
+        const es = new EventSource(this.comm_url + '/stream')
+        this.es = es
+        es.onmessage = (e) => {
+            let msg
+            try { msg = JSON.parse(e.data) } catch (err) { return }
+            this._handle(msg)
+        }
+        es.onerror = (e) => {
+            console.warn('[comm err]', this.comm_url, e)
+            // EventSource auto-reconnects; on reconnect we'll get a new sid,
+            // so flush state by re-subscribing to everything.
+            this.sid = null
+            // (The next 'hello' triggers re-subscribe via _flush_pending.)
+        }
+    }
+
+    _handle(msg) {
+        if (msg.op === 'hello') {
+            this.sid = msg.sid
+            // (re-)subscribe to everything we care about
+            const all = [...this.subs, ...this.pending_subs]
+            this.pending_subs = []
+            if (all.length) this.pending_other.push({ op: 'subscribe', keys: all })
+            this._flush()
+            return
+        }
+        if (msg.op === 'snapshot') {
+            // An EMPTY snapshot ([null, null] — the room doesn't exist
+            // server-side yet) must NOT be merged: shelf_merge treats a
+            // null-versioned incoming as a LOCAL WRITE of null, which
+            // would wipe any optimistic local state (e.g. a room we just
+            // created) at a bumped version — leaving us dark and deaf to
+            // every later broadcast. Bit us on phone room-creation.
+            if (!msg.shelf || (msg.shelf[0] == null && msg.shelf[1] == null)) return
+            const r = this._room(msg.key)
+            shelf_merge(r.shelf, msg.shelf)
+            return
+        }
+        if (msg.op === 'change') {
+            const r = this._room(msg.key)
+            shelf_merge(r.shelf, msg.change)
+            return
+        }
+        if (msg.op === 'reject') {
+            // A write of ours was refused by access control. Our optimistic
+            // local merge can't be un-merged (CRDT versions only ratchet),
+            // so reset the room to the server's authoritative shelf.
+            const r = this._room(msg.key)
+            r.shelf[0] = msg.shelf[0]
+            r.shelf[1] = msg.shelf[1]
+            console.warn('[access] write rejected — room resynced:', msg.key, msg.why || '')
+            show_toast('✋ ' + (msg.why || 'write rejected') + '  (' + msg.key + ')')
+            return
+        }
+    }
+
+    _room(key) {
+        let r = this.rooms.get(key)
+        if (!r) {
+            r = { shelf: [null, null], comm_url: this.comm_url, key }
+            this.rooms.set(key, r)
+        }
+        return r
+    }
+
+    subscribe(key) {
+        if (this.subs.has(key)) return this._room(key)
+        this.subs.add(key)
+        const r = this._room(key)
+        if (this.sid) {
+            this.pending_other.push({ op: 'subscribe', keys: [key] })
+            this._flush()
+        } else {
+            this.pending_subs.push(key)
+        }
+        return r
+    }
+
+    unsubscribe(key) {
+        if (!this.subs.has(key)) return
+        this.subs.delete(key)
+        if (this.sid) {
+            this.pending_other.push({ op: 'unsubscribe', keys: [key] })
+            this._flush()
+        }
+    }
+
+    merge(key, change) {
+        // optimistic: change is already merged into the LOCAL shelf by
+        // the caller. Here we coalesce same-key changes by running
+        // shelf_merge into our pending bundle for that key. When the
+        // bundle is finally sent, the server receives one combined
+        // delta representing every merge() since the last flush.
+        //
+        // When we have a keypair, EVERY write goes signed — the server
+        // attributes it to our pubkey and applies the room's access policy
+        // (self-record scope, owner-only rooms, capture locks). Without a
+        // keypair we fall back to unsigned (accepted only in open rooms
+        // and for short legacy user ids).
+        const bundle = my_privkey ? this.pending_signed : this.pending_merges
+        const existing = bundle.get(key)
+        if (existing) {
+            shelf_merge(existing, change)
+        } else {
+            // shelf_merge will mutate the first arg in place, so we
+            // hold a fresh empty shelf seeded with `change`. Copy by
+            // running shelf_merge into a brand-new [null, null] shelf.
+            const fresh = [null, null]
+            shelf_merge(fresh, change)
+            bundle.set(key, fresh)
+        }
+        this._flush()
+    }
+
+    // Cap on concurrent HTTP requests. New work coalesces into pending
+    // until in_flight drops below the cap.
+    static MAX_IN_FLIGHT = 10
+
+    _flush() {
+        if (!this.sid) return
+        // Fire as many requests as we can up to the in-flight cap.
+        while (this.in_flight < Server.MAX_IN_FLIGHT) {
+            if (!this.pending_merges.size && !this.pending_other.length
+                && !this.pending_signed.size) return
+            // Drain everything currently pending into one request.
+            const msgs = []
+            for (const op of this.pending_other) msgs.push(op)
+            this.pending_other = []
+            for (const [key, change] of this.pending_merges) {
+                msgs.push({ op: 'merge', key, change })
+            }
+            this.pending_merges = new Map()
+            const selfs = [...this.pending_signed]
+            this.pending_signed = new Map()
+            this._fire_with_signing(msgs, selfs)
+        }
+    }
+
+    // Sign the self-record bundles (async), then fire everything as one
+    // request. The in-flight slot is reserved up front so _flush's loop
+    // accounting stays correct while signing is awaited.
+    async _fire_with_signing(msgs, selfs) {
+        this.in_flight++
+        for (const [key, change] of selfs) {
+            try {
+                const change_json = JSON.stringify(change)
+                const sig = await sign_str(change_json)
+                msgs.push({ op: 'merge', key, change_json, sig, pub: me_pubkey })
+            } catch (e) { console.warn('signing failed; dropping self post', e) }
+        }
+        if (!msgs.length) {
+            this.in_flight--
+            return
+        }
+        this._fire(msgs)
+    }
+
+    _fire(msgs) {
+        const ac = new AbortController()
+        const timer = setTimeout(() => ac.abort(), 3000)
+        fetch(this.comm_url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sid: this.sid, msgs }),
+            signal: ac.signal,
+        }).catch(e => {
+            if (e.name !== 'AbortError') console.warn('post fail', e)
+            // Failure → fold this batch back into pending so it's
+            // retried on the next _flush(). Merge ops re-coalesce
+            // (CRDT-safe: re-applying the same delta is a no-op when
+            // the local shelf is already at-or-past that version).
+            for (const m of msgs) {
+                if (m.op === 'merge' && m.change_json) {
+                    // signed self-record merge: refold into the self bundle
+                    // (it will be re-signed on the next fire)
+                    try {
+                        const change = JSON.parse(m.change_json)
+                        const existing = this.pending_signed.get(m.key)
+                        if (existing) shelf_merge(existing, change)
+                        else this.pending_signed.set(m.key, change)
+                    } catch (e) {}
+                } else if (m.op === 'merge') {
+                    const existing = this.pending_merges.get(m.key)
+                    if (existing) shelf_merge(existing, m.change)
+                    else this.pending_merges.set(m.key, m.change)
+                } else {
+                    this.pending_other.push(m)
+                }
+            }
+        }).finally(() => {
+            clearTimeout(timer)
+            this.in_flight--
+            // Drain anything queued during the request (or anything we
+            // just re-pushed after an error).
+            this._flush()
+        })
+    }
+}
+
+function server_get(comm_url) {
+    let s = servers.get(comm_url)
+    if (!s) { s = new Server(comm_url); servers.set(comm_url, s) }
+    return s
+}
+
+// Look up a room by (comm_url, key), subscribing if not already.
+function room_get(comm_url, key) {
+    return server_get(comm_url).subscribe(key)
+}
+
+// neighbor lookup: returns Room or null. Lazy-subscribes on first reference.
+function neighbor(r, dir) {
+    const v = r.shelf[0]
+    if (!v) return null
+    const ref = parse_neighbor(v[dir], r)
+    if (!ref || !ref.comm_url || !ref.key) return null
+    return room_get(ref.comm_url, ref.key)
+}
+
+// ---------- player -----------------------------------------------------------
+
+// ---------- identity: browser keypair (VISION pillar 3) ----------
+// ECDSA P-256 via WebCrypto; private key as JWK in localStorage; identity
+// = base64url(raw public key). Same protocol as sibling fable. All writes
+// to our own users[<pubkey>] record are SIGNED (over the exact serialized
+// change string) and the server verifies before propagating — nobody can
+// spoof another player's position/avatar. If crypto/localStorage are
+// unavailable we fall back to a legacy per-tab anon id (unsigned writes to
+// short non-key ids stay accepted server-side).
+function b64u(buf) {
+    return btoa(String.fromCharCode(...new Uint8Array(buf)))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+let me_pubkey = null   // set by init_identity() before the first self-post
+let my_privkey = null  // CryptoKey for signing (null => unsigned legacy mode)
+async function init_identity() {
+    try {
+        const stored = localStorage.getItem('meadow_identity_v1')
+        if (stored) {
+            const j = JSON.parse(stored)
+            my_privkey = await crypto.subtle.importKey('jwk', j.priv,
+                { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
+            me_pubkey = j.id
+            return
+        }
+        const kp = await crypto.subtle.generateKey(
+            { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+        const id = b64u(await crypto.subtle.exportKey('raw', kp.publicKey))
+        const priv = await crypto.subtle.exportKey('jwk', kp.privateKey)
+        localStorage.setItem('meadow_identity_v1', JSON.stringify({ id, priv }))
+        my_privkey = await crypto.subtle.importKey('jwk', priv,
+            { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
+        me_pubkey = id
+    } catch (e) {
+        console.warn('identity: falling back to per-tab anon id:', e)
+        my_privkey = null
+        me_pubkey = 'anon-' + Math.random().toString(36).slice(2, 8)
+    }
+}
+init_identity()
+async function sign_str(s) {
+    return b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+        my_privkey, new TextEncoder().encode(s)))
+}
+
+// ---------- toast (transient notices: access rejections etc.) ----------
+let _toast_timer = null
+function show_toast(text) {
+    const el = document.getElementById('toast')
+    el.textContent = text
+    el.classList.add('show')
+    clearTimeout(_toast_timer)
+    _toast_timer = setTimeout(() => el.classList.remove('show'), 3500)
+}
+function esc_html(s) {
+    return String(s).replace(/[&<>"']/g, c =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+}
+// Comm endpoint resolution, in priority order:
+//   1. ?comm=<url> query param — explicit override (testing, alt servers).
+//   2. Hosted default: when this page is served from bloop.monster (S3
+//      static hosting can't run the game server), comm lives on the EC2
+//      box. Must be https — the page is https and browsers block
+//      mixed-content EventSource/fetch. Port 61234: the box's inbound
+//      ports >60000 are known-open.
+//   3. Local default: same origin as the page (node game.js serves both).
+const HOSTED_COMM_URL = 'https://test.bloop.monster:61234/comm'
+const initial_comm_url = (() => {
+    const q = new URLSearchParams(location.search).get('comm')
+    if (q) return abs_url(q)
+    if (/(^|\.)(bloop\.monster|github\.io)$/.test(location.hostname)) return HOSTED_COMM_URL
+    return abs_url('/comm')
+})()
+let current_comm_url = initial_comm_url
+let current_room_key = 'meadow'
+// Spawn just SOUTH of the house door — (5,5) is the door tile itself and
+// would teleport every fresh player straight into the lab before their
+// first frame. Here they start on grass, facing the house.
+let player = { x: 5.5, y: 6.5 } // tile coordinates within current room
+function current_room() { return room_get(current_comm_url, current_room_key) }
+
+// ---------- input ------------------------------------------------------------
+
+const keys = {}
+// Map a key to a direction (dx, dy), or null if it isn't a movement key.
+function _dir_for_key(k) {
+    switch (k) {
+        case 'arrowleft':  case 'a': return [-1,  0]
+        case 'arrowright': case 'd': return [ 1,  0]
+        case 'arrowup':    case 'w': return [ 0, -1]
+        case 'arrowdown':  case 's': return [ 0,  1]
+    }
+    return null
+}
+addEventListener('keydown', e => {
+    const k = e.key.toLowerCase()
+    keys[k] = true
+    if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault()
+    // Rising-edge direction press → buffered for brains that need
+    // tap-survival (e.g. snake at low brain_hz). e.repeat filters out OS
+    // autorepeat; ignored unless we're in a game.
+    if (!e.repeat && in_game.active) {
+        const d = _dir_for_key(k)
+        if (d) {
+            my_dir_seq++
+            my_controller.dir_presses.push({ dx: d[0], dy: d[1], seq: my_dir_seq })
+            if (my_controller.dir_presses.length > MAX_DIR_BUFFER) {
+                my_controller.dir_presses.splice(
+                    0, my_controller.dir_presses.length - MAX_DIR_BUFFER)
+            }
+        }
+    }
+})
+addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false })
+
+// Virtual joystick for touch devices: anchored where the finger lands,
+// drag direction = walk direction, magnitude eases in over ~half an inch
+// of drag (analog — the movement code multiplies speed by |d|). Null when
+// no walk-touch is active. Handlers live with the other canvas touch
+// handlers (they must coordinate with in_game click handling).
+let touch_move = null // { id, ax, ay, dx, dy } — anchor px + current unit-ish vector
+
+function input_dir() {
+    let dx = 0, dy = 0
+    if (keys['arrowleft']  || keys['a']) dx -= 1
+    if (keys['arrowright'] || keys['d']) dx += 1
+    if (keys['arrowup']    || keys['w']) dy -= 1
+    if (keys['arrowdown']  || keys['s']) dy += 1
+    if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2 }
+    // Keyboard wins when pressed; otherwise the joystick drives.
+    if (!dx && !dy && touch_move) return [touch_move.dx, touch_move.dy]
+    return [dx, dy]
+}
+
+// zoom: tracked as a target tile_px in *CSS pixels* (resolution-independent
+// from the user's POV). The actual GL uniform is in device pixels — we scale
+// at draw time. Updated by the mouse wheel; clamped per-frame to the bounds
+// implied by the current viewport size and N (see clamp_tile_px).
+let zoom_tile_css = 48 // initial: 48 css px per tile
+
+// Camera state, decoupled from the player so we can pan/zoom independently
+// (e.g. when zoomed into a game tile). Render code uses cam.x/y/tile_px;
+// player movement code keeps using player.x/y. Each frame, tick() eases
+// cam toward its target.
+const cam = { x: 0, y: 0, tile_px: 48 }
+
+// "In a game" state: when the player walks onto a tile whose base or
+// overlay is a stateful game-object, we lock the camera onto that
+// game-tile box (zoomed to ~90% of the smaller screen dim), hide the
+// local avatar, and tell shaders via u_in_game. ESC exits; to re-enter
+// the same game the player must physically step off the tile first.
+//   in_game.active            currently zoomed in?
+//   in_game.locked_room_key   room of the game tile
+//   in_game.locked_x/y        anchor tile (the cell the player is on)
+//   in_game.box_w/box_h       size of the game's box (e.g. 1, 1)
+//   in_game.lockout_id        last game we exited; can't re-enter until
+//                             player leaves this tile.
+const in_game = { active: false, lockout_id: null }
+
+// Set to false to snap instantly to/from games (no animation). Useful
+// for comparing the feel.
+const CAM_ANIMATE = true
+// Duration (seconds) of the in/out zoom transition when entering or
+// leaving an in_game tile. The transition is computed to keep the
+// game tile's center of mass moving linearly toward canvas-center,
+// even as tile_px changes — naively easing cam.x/y and cam.tile_px
+// independently produces an arc.
+const CAM_TRANSITION_SECS = 0.35
+addEventListener('wheel', e => {
+    // The world editor and avatar editor need native scrolling — the
+    // zoom wheel belongs to the world view only. (Without this guard the
+    // tile picker couldn't scroll at all: every wheel event was eaten.)
+    if (wedit_open || editor.classList.contains('open')) return
+    e.preventDefault()
+    // exponential zoom feels right; deltaY > 0 = scroll down = zoom out
+    const factor = Math.exp(-e.deltaY * 0.0015)
+    zoom_tile_css *= factor
+}, { passive: false })
+
+function clamp_tile_px(tile_px_device) {
+    // max zoom IN: a full N×N room must fit on screen when standing at its
+    // center → tile_px ≤ min(w, h) / N.
+    // max zoom OUT: the user can zoom until a 2N×2N area fits on the smaller
+    // canvas axis. (The full rendered region is still 3N×3N — this just
+    // limits how small content can get; the extra ring becomes part of the
+    // visible "frame" past the cap.) Beyond the rendered region we draw a
+    // "frame" (in the FS) so the void looks intentional.
+    //   tile_px ≥ min(w, h) / (2N)
+    const cur_v = current_room().shelf[0]
+    const N = (cur_v && cur_v.N) || 10
+    const min_out = Math.min(canvas.width, canvas.height) / (2 * N)
+    const max_in  = Math.min(canvas.width, canvas.height) / N
+    return Math.max(min_out, Math.min(max_in, tile_px_device))
+}
+
+// ---------- WebGL setup ------------------------------------------------------
+
+const canvas = document.getElementById('stage')
+const gl = canvas.getContext('webgl', { antialias: false, alpha: false })
+if (!gl) { document.body.innerHTML = '<p style="color:#fff;padding:1em">WebGL not available.</p>'; throw new Error('no gl') }
+
+function resize() {
+    // Use full device pixel ratio so the WebGL canvas is as detailed as the
+    // display allows. (Previously clamped to 2× — that lost crispness on
+    // 3× and 4× Retina displays.)
+    const dpr = devicePixelRatio || 1
+    canvas.width  = Math.floor(innerWidth  * dpr)
+    canvas.height = Math.floor(innerHeight * dpr)
+    canvas.style.width  = innerWidth  + 'px'
+    canvas.style.height = innerHeight + 'px'
+    gl.viewport(0, 0, canvas.width, canvas.height)
+}
+addEventListener('resize', resize); resize()
+
+// fullscreen quad
+const quad_buf = gl.createBuffer()
+gl.bindBuffer(gl.ARRAY_BUFFER, quad_buf)
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW)
+
+// ============================================================================
+// Unified shader system.
+//
+// Every drawable thing — a tile, an avatar, the world frame — uses the same
+// shader contract:
+//
+//     vec4 user_main(vec2 uv) { ... }
+//
+// where uv is in [0,1] across the rectangle being drawn. We auto-generate
+// main(), which:
+//   1. Calls _seam_clip() to discard fragments on the wrong side of the
+//      diagonal seam (no-op if u_seam_side == 0).
+//   2. Sets gl_FragColor = user_main(v_uv).
+//
+// Every program has the same prelude with all uniforms declared (drivers
+// optimize away unused ones). One cache, keyed by source string, used by
+// both tiles and avatars.
+//
+// To draw a rectangle on screen with a given shader: set the WebGL viewport
+// to the rectangle (in device pixels, gl_FragCoord-style bottom-left
+// origin), bind the program, set uniforms, draw a unit quad. That's it.
+
+const SHARED_VS = `
+attribute vec2 p;
+varying vec2 v_uv;
+void main() {
+    // GL clip space has +y up, but our shaders treat uv.y = 0 as the TOP
+    // of the rectangle (matches the world's y-down convention). So flip
+    // the y of v_uv: when p.y = +1 (top of clip space), v_uv.y = 0.
+    v_uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    gl_Position = vec4(p, 0.0, 1.0);
+}`
+
+const SHARED_FS_PRELUDE = `
+precision highp float;
+varying vec2 v_uv;
+
+// Time in seconds since page load.
+uniform float u_time;
+// Size of the rectangle being drawn, in device pixels.
+uniform vec2  u_resolution;
+// For tile shaders: the tile's world-tile coordinate (used as a noise seed
+// so patterns flow continuously across rooms with consistent world_offset).
+uniform vec2  u_tile;
+// For tile shaders: 9 type-tag floats describing the 3x3 neighborhood
+// (row-major, top-left first; index 4 is self). 0.0 = no tile.
+uniform float u_neighbors[9];
+// Diagonal-seam clip: when u_seam_side is +/-1, fragments on the wrong
+// side of the line through (u_seam_a, u_seam_b) are discarded by main().
+// u_seam_a/b are in window pixels (gl_FragCoord-style, origin bottom-left).
+uniform vec2  u_seam_a;
+uniform vec2  u_seam_b;
+uniform float u_seam_side;
+// Position (in world-tile coords, same frame as u_tile) of the nearest
+// user/avatar to this tile. (1e9, 1e9) when no users are present.
+// To get the world position of the current fragment: u_tile + uv*u_box_size.
+// To get distance from the fragment to that user:
+//   length((u_tile + uv*u_box_size) - u_nearest_user).
+uniform vec2  u_nearest_user;
+// Size (in tile units) of the box this shader is drawing into. (1, 1)
+// for a normal tile; (3, 2) for a "tall" tile that spans 3 wide × 2 high
+// anchored at the tile's bottom (so canopies and signs can extend up
+// out of the tile they're rooted in). The shader can ignore this for
+// 1×1 use cases, but should multiply uv by it when computing world
+// position so noise/coords are consistent across tile and tall modes.
+uniform vec2  u_box_size;
+
+// Motion of the user being rendered (only meaningful for avatar
+// shaders). Tile shaders see all-zero values.
+//   u_motion_dir        unit vec2; direction last moved (0,0 if never).
+//   u_motion_active     1.0 if currently moving, 0.0 if stopped.
+//   u_motion_age_secs   seconds since the current state began (≥ 0).
+//   u_motion_intensity  scalar in [0,1]: ramps up while a movement key
+//                       is pressed, decays toward 0 otherwise. Use as a
+//                       smooth "gait" amount — a brief tap won't max it
+//                       out, sustained motion saturates.
+uniform vec2  u_motion_dir;
+uniform float u_motion_active;
+uniform float u_motion_age_secs;
+uniform float u_motion_intensity;
+
+// For avatar shaders: 1.0 if this user is currently "in a game" tile
+// (zoomed into a game and hidden from view). Other avatar shaders see 0.0.
+// Tile shaders ignore this. Lets an avatar shader render a small indicator
+// (e.g. dim itself) when its user is locally playing.
+uniform float u_in_game;
+
+// Stateful game-objects (lib entry has a state_size) get a ping-pong
+// texture pair allocated per instance. We run the SAME shader twice:
+//   u_pass = 0.0  →  state-update pass: write a vec4 into u_state_size
+//                    texture. Read previous state from u_state. Runs at
+//                    the rate set by the lib entry's step_hz (every frame
+//                    if step_hz is 0/missing, capped otherwise).
+//   u_pass = 1.0  →  visual pass: paint the tile region every frame, may
+//                    read u_state to look up cell colors.
+// u_iter is the integer count of state-update passes already completed
+// for this instance (0 on the very first update so a shader can seed).
+// Non-stateful shaders see u_pass = 1.0 always and can ignore u_state.
+uniform float     u_pass;
+uniform float     u_iter;
+uniform sampler2D u_state;
+uniform vec2      u_state_size;
+
+// For server-brained games: u_input is the "official" controller vector
+// chosen by the server brain this tick. u_decision_iter is the iter the
+// server is currently at — the shader should only step forward in
+// u_pass=0 when u_decision_iter >= u_iter. (Avoids the local sim
+// running ahead of the server's published decisions.)
+uniform vec2      u_input;
+uniform float     u_decision_iter;
+
+// Game-phase state, supplied by the server brain via its published
+// decisions. The shader can render differently per phase.
+//   u_phase = 0.0  idle      (no one on tile — render ambient demo)
+//   u_phase = 1.0  starting  (people on tile, countdown to play)
+//   u_phase = 2.0  playing   (simulation is live)
+//   u_phase = 3.0  ended     (game over, brief pause then restart)
+// u_players_count is the number of people currently on the tile.
+// u_countdown_secs (>= 0) is the remaining time before play begins,
+// only meaningful during the starting phase. -1 means "waiting for
+// more players" (still under min_players).
+uniform float u_phase;
+uniform float u_players_count;
+uniform float u_countdown_secs;
+uniform float u_ready_count;   // kept for backward-compat; deprecated
+
+// Generic small-board uniforms — used by simple grid games like
+// tic-tac-toe where the whole state fits in a handful of values rather
+// than a ping-pong texture. Per-game interpretation; unused entries are 0.
+//   u_board[9]   3x3 grid: 0 empty, 1 player A, 2 player B.
+//   u_cursor_a   vec2 cell coord of player-A's hover cursor.
+//   u_cursor_b   vec2 cell coord of player-B's hover cursor.
+//   u_turn       0 = player A's turn, 1 = player B's turn.
+//   u_winner     0 none, 1 A, 2 B, 3 draw.
+uniform float u_board[9];
+uniform vec2  u_cursor_a;
+uniform vec2  u_cursor_b;
+uniform float u_turn;
+uniform float u_winner;
+
+// Pong-style game uniforms (continuous-state games).
+//   u_ball     position of the ball in [0..1]² across the tile box.
+//   u_score_a  current score for player A (0..N).
+//   u_score_b  current score for player B.
+// (Pong stores the paddle ys in u_cursor_a.y / u_cursor_b.y so we
+// don't have to add new uniforms for those.)
+uniform vec2  u_ball;
+uniform float u_score_a;
+uniform float u_score_b;
+// Local "optimistic" paddle y (per-client, only for the local player).
+// u_local_side = 0 = no local player; 1 = local player is A; 2 = is B.
+// The shader draws this ghost paddle alpha-blended over the server-
+// confirmed paddle so the player sees their intent live, even before
+// the round trip to the brain.
+uniform float u_local_paddle_y;
+uniform float u_local_side;
+
+// Cell-flip events for stateful games where the player directly edits
+// the state texture (e.g. clicking on Life cells). Each entry is a
+// packed cell index = y * state_size + x. u_flip_count is how many of
+// the 8 slots are valid this state-update pass; the rest are ignored.
+// Cleared back to 0 after each state-update tick.
+//
+// u_flip_only == 1.0 tells the state-update pass to ONLY apply the
+// listed flips (and otherwise carry the state forward unchanged). The
+// renderer triggers an extra state-update with this flag on a click so
+// the flip is visible immediately instead of waiting for the next
+// step_hz tick.
+uniform float u_flips[8];
+uniform float u_flip_count;
+uniform float u_flip_only;
+
+float self_type() { return u_neighbors[4]; }
+
+float nbr(int dx, int dy) {
+    int i = (dy + 1) * 3 + (dx + 1);
+    if (i == 0) return u_neighbors[0];
+    if (i == 1) return u_neighbors[1];
+    if (i == 2) return u_neighbors[2];
+    if (i == 3) return u_neighbors[3];
+    if (i == 4) return u_neighbors[4];
+    if (i == 5) return u_neighbors[5];
+    if (i == 6) return u_neighbors[6];
+    if (i == 7) return u_neighbors[7];
+    return u_neighbors[8];
+}
+
+bool same(int dx, int dy) {
+    float n = nbr(dx, dy);
+    return n != 0.0 && abs(n - u_neighbors[4]) < 1e-7;
+}
+
+float _band(float d) { return 1.0 - smoothstep(0.0, 0.35, d); }
+
+// edge_blend(uv): in [0,1], 0 deep inside, 1 right at an edge that abuts a
+// different-typed tile. Continuity at corners is handled by combining
+// cardinal contributions with diagonal-only contributions at corners
+// flanked by same-type cardinals. See SH_WATER / SH_SAND for usage.
+float edge_blend(vec2 uv) {
+    float L = uv.x, R = 1.0 - uv.x;
+    float U = uv.y, D = 1.0 - uv.y;
+    float wN = same( 0, -1) ? 0.0 : _band(U);
+    float wS = same( 0,  1) ? 0.0 : _band(D);
+    float wE = same( 1,  0) ? 0.0 : _band(R);
+    float wW = same(-1,  0) ? 0.0 : _band(L);
+    float wNW = (!same(-1,-1) && same(-1,0) && same(0,-1)) ? _band(max(L, U)) : 0.0;
+    float wNE = (!same( 1,-1) && same( 1,0) && same(0,-1)) ? _band(max(R, U)) : 0.0;
+    float wSW = (!same(-1, 1) && same(-1,0) && same(0, 1)) ? _band(max(L, D)) : 0.0;
+    float wSE = (!same( 1, 1) && same( 1,0) && same(0, 1)) ? _band(max(R, D)) : 0.0;
+    return clamp(max(max(max(wN, wS), max(wE, wW)),
+                     max(max(wNW, wNE), max(wSW, wSE))), 0.0, 1.0);
+}
+
+void _seam_clip() {
+    if (u_seam_side == 0.0) return;
+    vec2 ab = u_seam_b - u_seam_a;
+    vec2 ap = gl_FragCoord.xy - u_seam_a;
+    float c = ap.x * ab.y - ap.y * ab.x;
+    if (c * u_seam_side < 0.0) discard;
+}
+`
+
+const SHARED_FS_EPILOGUE = `
+void main() {
+    _seam_clip();
+    gl_FragColor = user_main(v_uv);
+}
+`
+
+// One cache for everything. Keyed by source string of user_main.
+const program_cache = new Map()
+
+function build_program(vs_src, fs_src) {
+    const vs = gl.createShader(gl.VERTEX_SHADER)
+    gl.shaderSource(vs, vs_src); gl.compileShader(vs)
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) throw new Error('vs: ' + gl.getShaderInfoLog(vs))
+    const fs = gl.createShader(gl.FRAGMENT_SHADER)
+    gl.shaderSource(fs, fs_src); gl.compileShader(fs)
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error('fs: ' + gl.getShaderInfoLog(fs))
+    const p = gl.createProgram()
+    gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p)
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p))
+    return p
+}
+
+// Get or compile a shader program for the given user_main source.
+// Returns { program, ok, error, uniforms, attrib_p }. Drivers may optimize
+// away unused uniforms — locations come back as null in that case, and the
+// per-draw uniform-set code skips them.
+function get_program(user_main_src) {
+    let entry = program_cache.get(user_main_src)
+    if (entry) return entry
+    entry = { program: null, ok: false, error: null, uniforms: {}, attrib_p: -1 }
+    try {
+        const fs_src = SHARED_FS_PRELUDE + '\n' + user_main_src + '\n' + SHARED_FS_EPILOGUE
+        const p = build_program(SHARED_VS, fs_src)
+        entry.program = p
+        entry.attrib_p = gl.getAttribLocation(p, 'p')
+        entry.uniforms = {
+            u_time:            gl.getUniformLocation(p, 'u_time'),
+            u_resolution:      gl.getUniformLocation(p, 'u_resolution'),
+            u_tile:            gl.getUniformLocation(p, 'u_tile'),
+            u_neighbors:       gl.getUniformLocation(p, 'u_neighbors[0]'),
+            u_seam_a:          gl.getUniformLocation(p, 'u_seam_a'),
+            u_seam_b:          gl.getUniformLocation(p, 'u_seam_b'),
+            u_seam_side:       gl.getUniformLocation(p, 'u_seam_side'),
+            u_nearest_user:    gl.getUniformLocation(p, 'u_nearest_user'),
+            u_box_size:        gl.getUniformLocation(p, 'u_box_size'),
+            u_motion_dir:       gl.getUniformLocation(p, 'u_motion_dir'),
+            u_motion_active:    gl.getUniformLocation(p, 'u_motion_active'),
+            u_motion_age_secs:  gl.getUniformLocation(p, 'u_motion_age_secs'),
+            u_motion_intensity: gl.getUniformLocation(p, 'u_motion_intensity'),
+            u_pass:             gl.getUniformLocation(p, 'u_pass'),
+            u_iter:             gl.getUniformLocation(p, 'u_iter'),
+            u_state:            gl.getUniformLocation(p, 'u_state'),
+            u_state_size:       gl.getUniformLocation(p, 'u_state_size'),
+            u_in_game:          gl.getUniformLocation(p, 'u_in_game'),
+            u_input:            gl.getUniformLocation(p, 'u_input'),
+            u_decision_iter:    gl.getUniformLocation(p, 'u_decision_iter'),
+            u_phase:            gl.getUniformLocation(p, 'u_phase'),
+            u_ready_count:      gl.getUniformLocation(p, 'u_ready_count'),
+            u_players_count:    gl.getUniformLocation(p, 'u_players_count'),
+            u_countdown_secs:   gl.getUniformLocation(p, 'u_countdown_secs'),
+            u_board:            gl.getUniformLocation(p, 'u_board[0]'),
+            u_cursor_a:         gl.getUniformLocation(p, 'u_cursor_a'),
+            u_cursor_b:         gl.getUniformLocation(p, 'u_cursor_b'),
+            u_turn:             gl.getUniformLocation(p, 'u_turn'),
+            u_winner:           gl.getUniformLocation(p, 'u_winner'),
+            u_ball:             gl.getUniformLocation(p, 'u_ball'),
+            u_score_a:          gl.getUniformLocation(p, 'u_score_a'),
+            u_score_b:          gl.getUniformLocation(p, 'u_score_b'),
+            u_local_paddle_y:   gl.getUniformLocation(p, 'u_local_paddle_y'),
+            u_local_side:       gl.getUniformLocation(p, 'u_local_side'),
+            u_flips:            gl.getUniformLocation(p, 'u_flips[0]'),
+            u_flip_count:       gl.getUniformLocation(p, 'u_flip_count'),
+            u_flip_only:        gl.getUniformLocation(p, 'u_flip_only'),
+        }
+        entry.ok = true
+    } catch (e) {
+        entry.error = e.message
+        console.warn('shader compile failed:', e.message)
+    }
+    program_cache.set(user_main_src, entry)
+    return entry
+}
+
+// A tiny solid-color program for color tiles (no neighbor logic needed).
+// Lives outside the cache because there are infinite possible colors.
+const SOLID_FS = `
+precision highp float;
+uniform vec3 u_color;
+void main() { gl_FragColor = vec4(u_color, 1.0); }
+`
+const solid_prog = build_program(SHARED_VS, SOLID_FS)
+const solid_uniforms = {
+    p:     gl.getAttribLocation(solid_prog, 'p'),
+    color: gl.getUniformLocation(solid_prog, 'u_color'),
+}
+
+// ─── per-instance ping-pong state textures ───────────────────────────────
+//
+// A "stateful" game-object (lib entry has state_size > 0) gets two
+// state_size × state_size RGBA8 textures per instance and a framebuffer.
+// Each frame, before painting any visuals, we run the shader's UPDATE
+// pass: bind FBO → write tex, sample read tex via u_state, draw a quad
+// at state_size × state_size. Then swap. The visual pass paints the
+// tile rect with u_pass = 1.0 and u_state still bound to the (now-)
+// current read texture.
+//
+// Instances are keyed by (room_key, x, y, src_id). When a tile changes
+// type or vanishes from view, its entry can be GC'd — kept simple for
+// now (we don't free; the Map grows with the room. A few-MB ceiling).
+const state_instances = new Map()
+
+// Instance key: identifies a particular game-object instance on a particular
+// tile. (Same src_id moved to a different (x,y) gets fresh state; replacing
+// a tile with a different src_id also gets fresh state.)
+function state_inst_key(room_key, x, y, slot, src_id) {
+    return room_key + ':' + x + ',' + y + '|' + slot + '|' + (src_id || '')
+}
+
+function get_state_instance(key, size) {
+    let inst = state_instances.get(key)
+    if (inst && inst.size === size) return inst
+    if (inst) {
+        // size changed — drop and recreate
+        gl.deleteTexture(inst.read_tex)
+        gl.deleteTexture(inst.write_tex)
+        gl.deleteFramebuffer(inst.fbo)
+    }
+    const make_tex = () => {
+        const t = gl.createTexture()
+        gl.bindTexture(gl.TEXTURE_2D, t)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0,
+                      gl.RGBA, gl.UNSIGNED_BYTE, null)
+        return t
+    }
+    inst = {
+        size,
+        read_tex:  make_tex(),
+        write_tex: make_tex(),
+        fbo: gl.createFramebuffer(),
+        iter: 0,
+        // Last decisions seen from the server brain — stashed here so
+        // the visual pass can pass phase / counts to the shader too.
+        decisions: null,
+        // Wall-clock ms of the next update we'd LIKE to run. Updated by
+        // the dispatcher when step_hz > 0; ignored when step_hz == 0
+        // (every frame).
+        next_step_at: 0,
+        // Client-local cell-flip events (e.g. Life's click-to-flip).
+        // Cells (packed y*size + x) accumulated since the last state
+        // update; consumed and cleared each state-update tick.
+        pending_flips: [],
+        // Track the highest click seq we've already turned into a flip,
+        // so the same click isn't applied twice across frames.
+        last_flip_seq: 0,
+    }
+    state_instances.set(key, inst)
+    return inst
+}
+
+// Run the update pass for a stateful game-object instance. Mutates
+// `inst` in place: swaps read/write textures and increments iter.
+// `decisions`, when present, supplies u_input + u_decision_iter from
+// the server brain's published tape.
+function run_state_update(inst, field, time_secs, wx, wy, box_w, box_h, decisions, flip_only) {
+    const entry = get_program(field.shader_src)
+    if (!entry.ok) return
+    gl.useProgram(entry.program)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad_buf)
+    gl.enableVertexAttribArray(entry.attrib_p)
+    gl.vertexAttribPointer(entry.attrib_p, 2, gl.FLOAT, false, 0, 0)
+    const U = entry.uniforms
+    if (U.u_time)         gl.uniform1f(U.u_time, time_secs)
+    if (U.u_resolution)   gl.uniform2f(U.u_resolution, inst.size, inst.size)
+    if (U.u_box_size)     gl.uniform2f(U.u_box_size, box_w, box_h)
+    if (U.u_tile)         gl.uniform2f(U.u_tile, wx, wy)
+    if (U.u_pass)         gl.uniform1f(U.u_pass, 0.0)
+    if (U.u_iter)         gl.uniform1f(U.u_iter, inst.iter)
+    if (U.u_state_size)   gl.uniform2f(U.u_state_size, inst.size, inst.size)
+    if (U.u_seam_side)    gl.uniform1f(U.u_seam_side, 0.0)
+    if (U.u_flip_only)    gl.uniform1f(U.u_flip_only, flip_only ? 1.0 : 0.0)
+    // Cell-flip events accumulated since the last update (e.g. Life's
+    // click-to-flip). The shader applies them in the state-update pass
+    // and we clear the buffer so each click flips exactly once.
+    if (U.u_flips || U.u_flip_count) {
+        const buf  = run_state_update._flip_buf ||= new Float32Array(8)
+        const have = inst.pending_flips || []
+        const n    = Math.min(8, have.length)
+        for (let i = 0; i < 8; i++) buf[i] = i < n ? have[i] : 0
+        if (U.u_flips)      gl.uniform1fv(U.u_flips, buf)
+        if (U.u_flip_count) gl.uniform1f(U.u_flip_count, n)
+        // Drop the consumed flips; if more than 8 were queued, the
+        // remainder waits for the next tick.
+        if (n > 0) inst.pending_flips = have.slice(n)
+    }
+    if (U.u_input) {
+        const d = decisions && decisions.dir
+        gl.uniform2f(U.u_input, d ? d[0] : 0, d ? d[1] : 0)
+    }
+    if (U.u_decision_iter) {
+        gl.uniform1f(U.u_decision_iter,
+            (decisions && typeof decisions.iter === 'number') ? decisions.iter : -1)
+    }
+    if (U.u_phase) {
+        const phase_n = !decisions ? 0
+                      : decisions.phase === 'starting' ? 1
+                      : decisions.phase === 'playing'  ? 2
+                      : decisions.phase === 'ended'    ? 3
+                      : 0
+        gl.uniform1f(U.u_phase, phase_n)
+    }
+    if (U.u_ready_count)
+        gl.uniform1f(U.u_ready_count, (decisions && decisions.ready_count) || 0)
+    if (U.u_players_count)
+        gl.uniform1f(U.u_players_count, (decisions && decisions.players_count) || 0)
+    if (U.u_countdown_secs)
+        gl.uniform1f(U.u_countdown_secs,
+            (decisions && typeof decisions.countdown_secs === 'number')
+                ? decisions.countdown_secs : -1)
+    // Bind read texture as u_state at unit 0.
+    if (U.u_state) {
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, inst.read_tex)
+        gl.uniform1i(U.u_state, 0)
+    }
+    // Render into write texture.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, inst.fbo)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0,
+                            gl.TEXTURE_2D, inst.write_tex, 0)
+    gl.viewport(0, 0, inst.size, inst.size)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.disable(gl.BLEND)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    // Unbind FBO; rebind default framebuffer for subsequent screen work.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    // Swap so read becomes the freshly-written texture.
+    const t = inst.read_tex; inst.read_tex = inst.write_tex; inst.write_tex = t
+    inst.iter++
+}
+
+// World-frame program: drawn once per frame, fills the canvas areas outside
+// the player-centered 2N×2N visible square. The "frame" is what you see
+// when zoomed past the cap. It doesn't need user_main / neighbors / seam,
+// so it's a hand-written program (not in the cache).
+const FRAME_FS = `
+precision highp float;
+varying vec2 v_uv;
+uniform vec2  u_resolution;     // canvas size in device pixels
+uniform float u_tile_px;        // device pixels per world tile
+uniform vec2  u_player;         // player position in world tiles
+uniform float u_window_tiles;   // half-extent of the visible window (= N)
+void main() {
+    // Two void looks:
+    //   - INSIDE the player-centered 2N×2N window (visible through seams
+    //     where a corner has no real room on one side): textured dark-blue.
+    //   - OUTSIDE the window: solid black.
+    // We pick which by the chebyshev tile-distance from the player.
+    vec2 px = v_uv * u_resolution;
+    px.y = u_resolution.y - px.y;
+    vec2 center_px = u_resolution * 0.5;
+    vec2 world_t = u_player + (px - center_px) / u_tile_px;
+    float dx = max(abs(world_t.x - u_player.x) - u_window_tiles, 0.0);
+    float dy = max(abs(world_t.y - u_player.y) - u_window_tiles, 0.0);
+    if (max(dx, dy) > 0.0) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    // inside: textured dark-blue
+    vec3 base = vec3(0.04, 0.05, 0.08);
+    float h = sin((px.x + px.y) * 0.10);
+    base += vec3(0.02, 0.02, 0.03) * smoothstep(0.6, 1.0, h);
+    gl_FragColor = vec4(base, 1.0);
+}`
+const frame_prog = build_program(SHARED_VS, FRAME_FS)
+const frame_uniforms = {
+    p:            gl.getAttribLocation(frame_prog, 'p'),
+    u_resolution: gl.getUniformLocation(frame_prog, 'u_resolution'),
+    u_tile_px:    gl.getUniformLocation(frame_prog, 'u_tile_px'),
+    u_player:     gl.getUniformLocation(frame_prog, 'u_player'),
+    u_window_tiles: gl.getUniformLocation(frame_prog, 'u_window_tiles'),
+}
+
+// ---------- tile data resolution -------------------------------------------
+//
+// A tile is two slots: { base, overlay } where each slot is a `game_object`.
+// A game_object is the universal renderable thing — same shape works for
+// tile bases, tile overlays, items in user bags, trophies, mini-games, etc.
+//
+//   game_object = {
+//     src_id?:  '<lib key>',         // ref into room.lib (preferred)
+//     src?:     '<inline glsl>',     // inline alternative (no shared type tag)
+//     color?:   '#rrggbb',           // flat color escape hatch
+//     box?:     [w, h],              // size in tiles, default [1, 1]
+//     walkable?: bool,               // (base slot) false => solid square obstacle
+//     obstacle_radius?: number,      // narrow circular hitbox (tree trunks etc.)
+//     door?:    { room, x, y },      // teleport target
+//     // ...other duck-typed properties as we add features
+//   }
+//
+// resolve_tile() turns the raw shelf record into a renderable record:
+//   { base, overlay, type_tag, overlay_box, walkable, obstacle_radius, door }
+// where base/overlay are { kind: 'shader'|'color'|'empty', shader_src?, color_rgb? }
+// and type_tag is a non-zero float used for neighbor-aware effects (two
+// tiles share a type iff their tags are bit-equal).
+
+function hex_to_rgb(hex) {
+    if (!hex) return [0.31, 0.31, 0.31]
+    const h = hex.replace('#', '')
+    const v = parseInt(h.length === 3 ? h.split('').map(c => c+c).join('') : h, 16)
+    return [((v>>16)&255)/255, ((v>>8)&255)/255, (v&255)/255]
+}
+
+// Hash a string to a non-zero float in (0, 1].
+function type_tag_for(id) {
+    if (!id) return 0
+    let h = 2166136261
+    for (let i = 0; i < id.length; i++) {
+        h ^= id.charCodeAt(i)
+        h = Math.imul(h, 16777619)
+    }
+    const v = (h >>> 0) / 4294967295
+    return v < 1e-6 ? 1e-6 : v
+}
+
+// Look up a lib entry: { src, kind, box?, walkable?, obstacle_radius? }
+function lib_lookup(room_v, id) {
+    if (!room_v || !room_v.lib) return null
+    return room_v.lib[id] || null
+}
+
+// Read a tile from the shelf and normalize the slot fields. (Trivial now
+// that all data is on the new shape; kept as a function so the resolver
+// has a single line to change if we ever evolve the slot model again.)
+function tile_to_slots(t) {
+    if (!t) return { base: null, overlay: null }
+    return { base: t.base || null, overlay: t.overlay || null }
+}
+
+// Resolve a single game-object to a renderable field, pulling lib metadata
+// (box, walkable, obstacle_radius, state_size, etc.) into the resolved record.
+function resolve_obj(obj, room_v) {
+    if (!obj) return { kind: 'empty' }
+    if (obj.src_id) {
+        const e = lib_lookup(room_v, obj.src_id)
+        if (e && e.src) return {
+            kind: 'shader', shader_src: e.src,
+            src_id: obj.src_id,
+            box: obj.box || e.box || [1, 1],
+            walkable: (obj.walkable !== undefined ? obj.walkable : e.walkable) !== false,
+            obstacle_radius: obj.obstacle_radius ?? e.obstacle_radius ?? 0,
+            // state_size > 0 marks this as a stateful game-object; the
+            // renderer allocates ping-pong textures per instance and
+            // runs an extra update pass each frame.
+            state_size: obj.state_size ?? e.state_size ?? 0,
+            // step_hz caps the rate of state updates (default 0 = every
+            // frame). e.g. 8 means at most 8 updates/sec, regardless of
+            // render fps. The visual pass still runs every frame.
+            step_hz: obj.step_hz ?? e.step_hz ?? 0,
+            // brain marks a game-object as a "game" — the camera zooms
+            // in when the player stands on it, even if state_size is 0.
+            brain: obj.brain || e.brain || null,
+            // If true, the player's movement is suppressed while the
+            // game is in its 'playing' phase (so arrow keys can drive
+            // the game without walking the avatar off the tile). The
+            // player can still walk freely during idle/starting/ended.
+            lock_movement_in_play:
+                obj.lock_movement_in_play ?? e.lock_movement_in_play ?? false,
+        }
+        return { kind: 'empty' }
+    }
+    if (obj.src) return {
+        kind: 'shader', shader_src: obj.src,
+        box: obj.box || [1, 1],
+        walkable: obj.walkable !== false,
+        obstacle_radius: obj.obstacle_radius || 0,
+        state_size: obj.state_size || 0,
+        step_hz: obj.step_hz || 0,
+    }
+    if (obj.color) return {
+        kind: 'color', color_rgb: hex_to_rgb(obj.color),
+        box: obj.box || [1, 1],
+        walkable: obj.walkable !== false,
+        obstacle_radius: obj.obstacle_radius || 0,
+    }
+    return { kind: 'empty' }
+}
+
+// Stable id for the BASE slot, used by neighbor logic to decide whether
+// two adjacent tiles share a "type" (e.g. for sand-meets-water blends).
+function base_type_id(base) {
+    if (!base) return null
+    if (base.src_id) return 'id:' + base.src_id
+    if (base.src)    return 'src:' + base.src
+    if (base.color)  return 'col:' + base.color
+    return null
+}
+
+function resolve_tile(t, room_v) {
+    const slots = tile_to_slots(t)
+    if (!slots.base && !slots.overlay) {
+        return { base: { kind: 'empty' }, overlay: null, type_tag: 0,
+                 overlay_box: [1, 1], walkable: true,
+                 obstacle_radius: 0, door: null }
+    }
+    const base    = resolve_obj(slots.base, room_v)
+    let   overlay = slots.overlay ? resolve_obj(slots.overlay, room_v) : null
+    if (overlay && overlay.kind === 'empty') overlay = null
+    return {
+        base, overlay,
+        type_tag: base_type_id(slots.base) ? type_tag_for(base_type_id(slots.base)) : 0,
+        overlay_box: (overlay && overlay.box) || [1, 1],
+        walkable:        base.walkable !== false,
+        obstacle_radius: (overlay && overlay.obstacle_radius) || 0,
+        // Doors live on the BASE slot.
+        door: (slots.base && slots.base.door) || null,
+    }
+}
+
+
+// ---------- frame & tile passes ----------------------------------------------
+
+// Draw the dark frame past the player-centered 2N×2N visible window. Fills
+// every fragment whose Chebyshev distance to the player exceeds N tiles.
+function draw_frame_pass(tile_px, N) {
+    gl.useProgram(frame_prog)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad_buf)
+    gl.enableVertexAttribArray(frame_uniforms.p)
+    gl.vertexAttribPointer(frame_uniforms.p, 2, gl.FLOAT, false, 0, 0)
+    if (frame_uniforms.u_resolution)   gl.uniform2f(frame_uniforms.u_resolution, canvas.width, canvas.height)
+    if (frame_uniforms.u_tile_px)      gl.uniform1f(frame_uniforms.u_tile_px, tile_px)
+    if (frame_uniforms.u_player)       gl.uniform2f(frame_uniforms.u_player, cam.x, cam.y)
+    if (frame_uniforms.u_window_tiles) gl.uniform1f(frame_uniforms.u_window_tiles, N)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+}
+
+// Draw all visible tiles directly to the canvas. For each slot (room +
+// player-relative offset), iterate its N×N tiles, compute each tile's
+// on-screen rectangle, cull tiles fully outside canvas, set the viewport
+// to that rectangle, bind the tile's shader (or solid program for color
+// tiles), set uniforms (u_tile from world_off + (x,y) so noise flows
+// across rooms; u_neighbors from a 3×3 type-tag grid; u_seam_a/b/side
+// for corner rooms), draw a unit quad. Then if the tile has an overlay,
+// draw it on top with alpha blending.
+// Combined tile + avatar render pass with depth sorting.
+//
+// All bases paint first (1×1, non-overlapping). Then overlays AND avatars
+// are sorted together by their "sort_y" (lower y first), so things lower
+// on screen — including avatars that walked behind a tree's tile-row,
+// then in front when they walked past — paint in the correct depth order.
+//
+// "Tall" tile overlays paint into a 3-wide × 2-tall box anchored at the
+// tile's bottom edge (so trees can have canopies that reach up above
+// their tile and to the sides), and they sort by their anchor row.
+function draw_tile_pass(visible_slots, tile_px, time_secs, N) {
+    // Pre-compute a per-room type-tag grid (so each tile's neighbors
+    // resolve via a single grid lookup).
+    for (const sl of visible_slots) {
+        const v = sl.room.shelf[0]
+        if (!v || !v.tiles) continue
+        sl.resolved = new Array(N * N)
+        sl.type_grid = new Float32Array((N + 2) * (N + 2))
+        for (let y = 0; y < N; y++) {
+            for (let x = 0; x < N; x++) {
+                const t = v.tiles[`${x},${y}`]
+                const rt = resolve_tile(t, v)
+                sl.resolved[y * N + x] = rt
+                sl.type_grid[(y + 1) * (N + 2) + (x + 1)] = rt.type_tag
+            }
+        }
+        fill_neighbor_edges(sl.type_grid, sl.room, N)
+    }
+
+    // ── Stateful game-objects: run their update pass before any visuals.
+    //    Each instance binds its own framebuffer and writes into a state
+    //    texture. Done in one sweep so the visual pass can sample fresh
+    //    state directly via paint_field_to_viewport. We also stash the
+    //    instance on the resolved record so the visual call sites don't
+    //    need to re-key it.
+    for (const sl of visible_slots) {
+        if (!sl.resolved) continue
+        const room_key = sl.room.key
+        const wox = sl.world_off[0], woy = sl.world_off[1]
+        for (let y = 0; y < N; y++) {
+            for (let x = 0; x < N; x++) {
+                const rt = sl.resolved[y * N + x]
+                if (!rt) continue
+                const slots = tile_to_slots(sl.room.shelf[0].tiles[`${x},${y}`])
+                // First pass: for any brain-wired game-object (with OR
+                // without state_size), look up its decisions and attach a
+                // minimal inst so the visual pass can read u_phase etc.
+                for (const which of ['base', 'overlay']) {
+                    const f = rt[which]
+                    if (!f || f.kind !== 'shader') continue
+                    const obj = slots[which]
+                    const src_id = obj && obj.src_id
+                    if (!src_id) continue
+                    const room_v = sl.room.shelf[0]
+                    const lib_e = (room_v && room_v.lib) ? room_v.lib[src_id] : null
+                    if (!lib_e || !lib_e.brain) continue
+                    if (f.state_size) continue   // handled by the state loop below
+                    const gk = 'game:' + room_key + ':' + x + ',' + y + '|' + which
+                    const gu = room_v.users && room_v.users[gk]
+                    const decisions = (gu && gu.game && gu.game.decisions) || null
+                    rt['_' + which + '_inst'] = { decisions, iter: 0, size: 0 }
+                }
+                for (const which of ['base', 'overlay']) {
+                    const f = rt[which]
+                    if (!f || f.kind !== 'shader' || !f.state_size) continue
+                    const obj = slots[which]
+                    const src_id = obj && obj.src_id
+                    const key = state_inst_key(room_key, x, y, which, src_id)
+                    const inst = get_state_instance(key, f.state_size)
+                    const [bw, bh] = (which === 'overlay' ? rt.overlay_box : f.box) || [1, 1]
+                    // Throttle: if the lib entry caps the step rate, only
+                    // run the update pass when wall-clock has caught up.
+                    // The visual pass still runs every frame (it just
+                    // samples the latest state texture).
+                    const now_ms = Date.now()
+                    let run = true
+                    if (f.step_hz > 0) {
+                        if (now_ms < inst.next_step_at) run = false
+                        else {
+                            const period = 1000 / f.step_hz
+                            // Schedule next deadline. If we're way behind
+                            // (tab was hidden, etc.) don't try to catch up
+                            // by running many steps — just resume from now.
+                            const target = inst.next_step_at + period
+                            inst.next_step_at = (target < now_ms - period)
+                                ? now_ms + period : target
+                        }
+                    }
+                    // Server brain: if this game has a published tape in
+                    // users["game:<room>:<x>,<y>|<slot>"].game.decisions,
+                    // we read .dir/.iter and pass them to the shader. If
+                    // a brain is wired but hasn't published yet, decisions
+                    // is null (seed runs without input). If decisions.iter
+                    // is behind our local iter, we hold to stay in lockstep.
+                    let decisions = null
+                    let brain_wired = false
+                    {
+                        // Always read the latest decisions (even when this
+                        // frame's update is throttled), so the visual pass
+                        // can see phase / counts and so we can detect a
+                        // game-reset (di drops dramatically).
+                        const room_v = sl.room.shelf[0]
+                        const lib_e = (room_v && room_v.lib && src_id)
+                            ? room_v.lib[src_id] : null
+                        brain_wired = !!(lib_e && lib_e.brain)
+                        if (room_v && room_v.users) {
+                            const gk = 'game:' + room_key + ':' + x + ',' + y + '|' + which
+                            const gu = room_v.users[gk]
+                            if (gu && gu.game && gu.game.decisions) decisions = gu.game.decisions
+                        }
+                        inst.decisions = decisions
+                        if (run && brain_wired) {
+                            // Sync-on-reset: when the server transitions
+                            // back to waiting / restarts the game, its
+                            // decisions.iter drops. If we see a sudden
+                            // drop OR phase != 'playing', reset our local
+                            // sim to iter=0 (so the seed branch fires).
+                            const di = decisions && typeof decisions.iter === 'number'
+                                ? decisions.iter : -1
+                            const phase = decisions && decisions.phase
+                            if (phase && phase !== 'playing' && inst.iter > 0) {
+                                inst.iter = 0
+                            } else if (di >= 0 && di < inst.iter - 2) {
+                                inst.iter = 0
+                            }
+                            // Brain-wired gate: don't step ahead of server.
+                            // iter=0 (seed) is always allowed.
+                            if (inst.iter > 0 && di < inst.iter) run = false
+                            // Don't step the simulation while waiting/ended;
+                            // the visual pass can still animate.
+                            if (phase && phase !== 'playing' && inst.iter > 0) run = false
+                        }
+                    }
+                    // Client-local click→cell-flip ingestion. Only the
+                    // local player's clicks matter (this is a local-only
+                    // mutation, not synced via the brain). We do this
+                    // EVERY frame regardless of `run`, so clicks queue
+                    // up between state-update ticks. Dedup by click.seq
+                    // stored on the inst.
+                    let had_new_flips = false
+                    if (in_game.active && in_game.locked_room_key === room_key
+                        && in_game.locked_x === x && in_game.locked_y === y
+                        && f.state_size > 0) {
+                        const clicks = my_controller.clicks || []
+                        for (const cl of clicks) {
+                            if (typeof cl.seq !== 'number') continue
+                            if (cl.seq <= inst.last_flip_seq) continue
+                            inst.last_flip_seq = cl.seq
+                            const cx = Math.max(0, Math.min(f.state_size - 1,
+                                Math.floor(cl.x * f.state_size)))
+                            const cy = Math.max(0, Math.min(f.state_size - 1,
+                                Math.floor(cl.y * f.state_size)))
+                            inst.pending_flips.push(cy * f.state_size + cx)
+                            had_new_flips = true
+                        }
+                    }
+                    if (run) {
+                        run_state_update(inst, f, time_secs, wox + x, woy + y, bw, bh, decisions)
+                    } else if (had_new_flips) {
+                        // Apply flips immediately (don't wait for the
+                        // step_hz deadline). flip_only=true tells the
+                        // shader to skip its game-rule step and just
+                        // toggle the named cells.
+                        run_state_update(inst, f, time_secs, wox + x, woy + y, bw, bh, decisions, true)
+                    }
+                    rt['_' + which + '_inst'] = inst
+                }
+            }
+        }
+    }
+
+    // Player-centered screen geometry. The player's tile center is at the
+    // canvas center. Each world-tile (in player-relative coords) (wx, wy)
+    // maps to screen rect:
+    //   sx = canvas.w/2 + (wx - cam.x) * tile_px
+    //   sy = canvas.h/2 + (wy - cam.y) * tile_px      (top-left origin)
+    const cx = canvas.width  / 2
+    const cy = canvas.height / 2
+
+    // Scissor to the 2N×2N window so tiles never paint into the frame.
+    const win_x_lo = Math.round(cx - N * tile_px)
+    const win_x_hi = Math.round(cx + N * tile_px)
+    const win_y_lo = Math.round(cy - N * tile_px)
+    const win_y_hi = Math.round(cy + N * tile_px)
+    const sc_x = Math.max(0, win_x_lo)
+    const sc_y = Math.max(0, canvas.height - win_y_hi)
+    const sc_w = Math.max(0, Math.min(canvas.width,  win_x_hi) - sc_x)
+    const sc_h = Math.max(0, Math.min(canvas.height, canvas.height - win_y_lo) - sc_y)
+    gl.enable(gl.SCISSOR_TEST)
+    gl.scissor(sc_x, sc_y, sc_w, sc_h)
+
+    // All user world-positions (for the u_nearest_user uniform on tile
+    // shaders). Local player uses real-time position; others use shelf.
+    const user_positions = []
+    {
+        const cur_room = current_room()
+        const cur_v = cur_room.shelf[0]
+        const cur_world_off = (cur_v && cur_v.world_offset) ? cur_v.world_offset : [0, 0]
+        user_positions.push([cur_world_off[0] + player.x,
+                             cur_world_off[1] + player.y])
+        const now_ms = Date.now()
+        for (const sl of visible_slots) {
+            const v = sl.room.shelf[0]
+            if (!v || !v.users) continue
+            for (const [k, u2] of Object.entries(v.users)) {
+                if (k === me_pubkey) continue
+                if (!u2 || !u2.pos) continue
+                if (!u2.pos.t || now_ms - u2.pos.t > 8000) continue
+                if (typeof u2.pos.x !== 'number' || typeof u2.pos.y !== 'number') continue
+                user_positions.push([sl.world_off[0] + u2.pos.x,
+                                     sl.world_off[1] + u2.pos.y])
+            }
+        }
+    }
+
+    const nbuf = (draw_tile_pass._nbuf ||= new Float32Array(9))
+
+    // ── Pass A: paint all 1×1 bases. They don't overlap each other, so
+    //    order doesn't matter. We also collect overlay items here for
+    //    pass B. Avatar items are added in pass B's setup.
+    const overlay_items = [] // each: { kind, sl, x, y, ptx, pty, sort_y, ... }
+
+    gl.disable(gl.BLEND)
+    for (const sl of visible_slots) {
+        if (!sl.resolved) continue
+        for (let y = 0; y < N; y++) {
+            for (let x = 0; x < N; x++) {
+                const rt = sl.resolved[y * N + x]
+                const ptx = sl.screen_off[0] + x
+                const pty = sl.screen_off[1] + y
+                const sx_lo = Math.round(cx + (ptx     - cam.x) * tile_px)
+                const sx_hi = Math.round(cx + (ptx + 1 - cam.x) * tile_px)
+                const sy_lo = Math.round(cy + (pty     - cam.y) * tile_px)
+                const sy_hi = Math.round(cy + (pty + 1 - cam.y) * tile_px)
+                if (sx_hi <= 0 || sy_hi <= 0 || sx_lo >= canvas.width || sy_lo >= canvas.height) continue
+                if (Math.abs(ptx + 0.5 - cam.x) > N + 1.0
+                 || Math.abs(pty + 0.5 - cam.y) > N + 1.0) continue
+
+                const wx = sl.world_off[0] + x
+                const wy = sl.world_off[1] + y
+
+                // neighbor-tag buffer for this tile (used by both base and overlay)
+                let nb = null
+                if (sl.type_grid) {
+                    nb = new Float32Array(9)
+                    const W = N + 2
+                    let i = 0
+                    for (let dy = -1; dy <= 1; dy++) {
+                        for (let dx = -1; dx <= 1; dx++) {
+                            nb[i++] = sl.type_grid[(y + 1 + dy) * W + (x + 1 + dx)]
+                        }
+                    }
+                }
+                // nearest user
+                let near_x = 1e9, near_y = 1e9, near_d2 = Infinity
+                const tile_cx = wx + 0.5, tile_cy = wy + 0.5
+                for (const up of user_positions) {
+                    const ddx = up[0] - tile_cx, ddy = up[1] - tile_cy
+                    const d2 = ddx*ddx + ddy*ddy
+                    if (d2 < near_d2) { near_d2 = d2; near_x = up[0]; near_y = up[1] }
+                }
+
+                // base: paint immediately into the 1×1 viewport
+                if (rt && rt.base) {
+                    gl.viewport(sx_lo, canvas.height - sy_hi, sx_hi - sx_lo, sy_hi - sy_lo)
+                    paint_field_to_viewport(rt.base, wx, wy, nb || nbuf, time_secs, tile_px, sl.seam, near_x, near_y, 1, 1, rt._base_inst)
+                }
+                // overlay: queue for sorted pass
+                if (rt && rt.overlay) {
+                    overlay_items.push({
+                        kind: 'tile_overlay',
+                        rt, wx, wy, ptx, pty,
+                        nb: nb || nbuf,
+                        seam: sl.seam,
+                        near_x, near_y,
+                        // sort by tile bottom; tall items still anchor at
+                        // their tile bottom (their box extends UP from there).
+                        sort_y: pty + 1.0,
+                    })
+                }
+            }
+        }
+    }
+
+    // ── Build avatar items (also sortable by sort_y) ──
+    const avatar_items = build_avatar_items(visible_slots, tile_px)
+
+    // ── Pass B: sorted overlays + avatars ──
+    const items = overlay_items.concat(avatar_items)
+    // Stable sort by sort_y ascending (lower y = farther = paints first).
+    // Secondary key: 'tile_overlay' before 'avatar' at the same sort_y so
+    // avatars stand "on" tile overlays at their feet rather than under.
+    items.sort((a, b) => {
+        if (a.sort_y !== b.sort_y) return a.sort_y - b.sort_y
+        const ka = a.kind === 'avatar' ? 1 : 0
+        const kb = b.kind === 'avatar' ? 1 : 0
+        return ka - kb
+    })
+
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    for (const it of items) {
+        if (it.kind === 'tile_overlay') {
+            paint_overlay_item(it, tile_px, time_secs, cx, cy)
+        } else if (it.kind === 'avatar') {
+            paint_avatar_item(it, tile_px, time_secs)
+        }
+    }
+    gl.disable(gl.BLEND)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+}
+
+// Paint a single tile-overlay item. The viewport spans the overlay's
+// box size (in tiles) anchored at the tile's bottom-edge, with the
+// anchor tile centered horizontally. For a 3×3 box the anchor tile is
+// the bottom-middle cell of a 3×3 grid.
+function paint_overlay_item(it, tile_px, time_secs, cx, cy) {
+    const { rt, wx, wy, ptx, pty, nb, seam, near_x, near_y } = it
+    const [bw, bh] = rt.overlay_box || [1, 1]
+    // Anchor at the tile's bottom edge, horizontally centered on the
+    // anchor tile: viewport x spans [ptx - (bw-1)/2, ptx + (bw+1)/2),
+    // y spans [pty - (bh-1), pty + 1).
+    const half_w = (bw - 1) / 2
+    const vp_ptx_lo = ptx - half_w
+    const vp_ptx_hi = ptx - half_w + bw
+    const vp_pty_lo = pty - (bh - 1)
+    const vp_pty_hi = pty + 1
+    const u_wx = wx - half_w
+    const u_wy = wy - (bh - 1)
+    const sx_lo = Math.round(cx + (vp_ptx_lo - cam.x) * tile_px)
+    const sx_hi = Math.round(cx + (vp_ptx_hi - cam.x) * tile_px)
+    const sy_lo = Math.round(cy + (vp_pty_lo - cam.y) * tile_px)
+    const sy_hi = Math.round(cy + (vp_pty_hi - cam.y) * tile_px)
+    if (sx_hi <= 0 || sy_hi <= 0 || sx_lo >= canvas.width || sy_lo >= canvas.height) return
+    gl.viewport(sx_lo, canvas.height - sy_hi, sx_hi - sx_lo, sy_hi - sy_lo)
+    paint_field_to_viewport(rt.overlay, u_wx, u_wy, nb,
+        time_secs, tile_px, seam, near_x, near_y, bw, bh, rt._overlay_inst)
+}
+
+// Build avatar draw items (sorted by sort_y in the main pass).
+function build_avatar_items(visible_slots, tile_px) {
+    const cur = current_room()
+    const N_t = (cur.shelf[0] && cur.shelf[0].N) || 10
+    const now_ms = Date.now()
+
+    const users = new Map() // pubkey -> { pos, room, frag, motion }
+    for (const srv of servers.values()) {
+        for (const r of srv.rooms.values()) {
+            const v = r.shelf[0]
+            if (!v || !v.users) continue
+            for (const [k, u2] of Object.entries(v.users)) {
+                if (!u2 || !u2.pos) continue
+                if (!u2.pos.t || now_ms - u2.pos.t > 8000) continue
+                if (typeof u2.pos.x !== 'number' || typeof u2.pos.y !== 'number') continue
+                const frag = u2.render && u2.render.type === 'shader' && u2.render.frag
+                if (!frag) continue
+                const prev = users.get(k)
+                if (!prev || u2.pos.t > prev.pos.t) {
+                    users.set(k, { pos: u2.pos, room: r, frag, motion: u2.motion })
+                }
+            }
+        }
+    }
+    if (!users.size) return []
+
+    // Compute region info (offsets + corner-seam clipping per room).
+    const n  = neighbor(cur, 'north')
+    const e  = neighbor(cur, 'east')
+    const s  = neighbor(cur, 'south')
+    const w  = neighbor(cur, 'west')
+    const region_info = new Map()
+    const set_info = (room, off_x, off_y, seam, side) => {
+        if (room && !region_info.has(room)) region_info.set(room, { off_x, off_y, seam, side })
+    }
+    set_info(cur, 0, 0, null, 0)
+    set_info(n,    0,   -N_t, null, 0)
+    set_info(e,    N_t,  0,   null, 0)
+    set_info(s,    0,    N_t, null, 0)
+    set_info(w,   -N_t,  0,   null, 0)
+    const ne_via_n_room = n ? neighbor(n, 'east')  : null
+    const ne_via_e_room = e ? neighbor(e, 'north') : null
+    const nw_via_n_room = n ? neighbor(n, 'west')  : null
+    const nw_via_w_room = w ? neighbor(w, 'north') : null
+    const se_via_s_room = s ? neighbor(s, 'east')  : null
+    const se_via_e_room = e ? neighbor(e, 'south') : null
+    const sw_via_s_room = s ? neighbor(s, 'west')  : null
+    const sw_via_w_room = w ? neighbor(w, 'south') : null
+    const set_corner = (card1, card2, a, b, off_x, off_y, corner, side_a, side_b) => {
+        if (card1 && card2 && a !== b) {
+            if (a) set_info(a, off_x, off_y, corner, side_a)
+            if (b) set_info(b, off_x, off_y, corner, side_b)
+        } else {
+            const r = a || b
+            if (r) set_info(r, off_x, off_y, null, 0)
+        }
+    }
+    set_corner(n, e, ne_via_n_room, ne_via_e_room,  N_t, -N_t, [N_t, 0],  +1, -1)
+    set_corner(w, n, nw_via_w_room, nw_via_n_room, -N_t, -N_t, [0,   0],  +1, -1)
+    set_corner(e, s, se_via_e_room, se_via_s_room,  N_t,  N_t, [N_t, N_t],+1, -1)
+    set_corner(s, w, sw_via_s_room, sw_via_w_room, -N_t,  N_t, [0,   N_t],+1, -1)
+
+    const avatar_size_tiles = 0.9
+    const items = []
+    for (const [k, gu] of users) {
+        const info = region_info.get(gu.room)
+        if (!info) continue
+        const is_self = (k === me_pubkey)
+        // While zoomed into a game, hide our own avatar entirely — the
+        // game tile is taking center stage.
+        // While zoomed into a game, hide ALL avatars: ours (we're playing)
+        // and others (avatars would zoom up to absurd sizes — they're not
+        // part of the game viewing area).
+        if (in_game.active) continue
+        // Avatar position in player-relative tile coords.
+        const wy_tile = is_self ? player.y : (gu.pos.y + info.off_y)
+        const wx_tile = is_self ? player.x : (gu.pos.x + info.off_x)
+        // sort_y: bottom of the avatar's body (tile coord). Body radius
+        // in tiles is roughly (avatar_size_tiles * 0.5).
+        const sort_y = wy_tile + avatar_size_tiles * 0.5
+        items.push({
+            kind: 'avatar',
+            pubkey: k,
+            gu,
+            is_self,
+            info,
+            wx: wx_tile,
+            wy: wy_tile,
+            avatar_size_tiles,
+            sort_y,
+        })
+    }
+    return items
+}
+
+function paint_avatar_item(it, tile_px, time_secs) {
+    const { gu, is_self, info, wx, wy, avatar_size_tiles } = it
+    const avatar_size_px = Math.round(tile_px * avatar_size_tiles)
+    const half = avatar_size_px / 2
+    const screen_x = canvas.width  / 2 + (wx - cam.x) * tile_px
+    const screen_y = canvas.height / 2 + (wy - cam.y) * tile_px
+    const vx = Math.round(screen_x - half)
+    const vy = Math.round(canvas.height - screen_y - half)
+    if (vx + avatar_size_px < 0 || vy + avatar_size_px < 0
+     || vx > canvas.width || vy > canvas.height) return
+
+    const entry = get_program(gu.frag)
+    if (!entry.ok) return
+
+    gl.useProgram(entry.program)
+    gl.enableVertexAttribArray(entry.attrib_p)
+    gl.vertexAttribPointer(entry.attrib_p, 2, gl.FLOAT, false, 0, 0)
+    const U = entry.uniforms
+    if (U.u_time)         gl.uniform1f(U.u_time, time_secs)
+    if (U.u_resolution)   gl.uniform2f(U.u_resolution, avatar_size_px, avatar_size_px)
+    if (U.u_neighbors) {
+        gl.uniform1fv(U.u_neighbors, (paint_avatar_item._zeros ||= new Float32Array(9)))
+    }
+    if (U.u_tile)         gl.uniform2f(U.u_tile, 0, 0)
+    if (U.u_box_size)     gl.uniform2f(U.u_box_size, 1.0, 1.0)
+    if (U.u_nearest_user) gl.uniform2f(U.u_nearest_user, 1e9, 1e9)
+    if (U.u_pass)         gl.uniform1f(U.u_pass, 1.0)
+    if (U.u_in_game) {
+        // Per-user in-game flag. For self, read local state directly.
+        // For others, eventually pull from their shelf record; 0 for now.
+        const ig = (is_self ? in_game.active : !!(gu.in_game)) ? 1.0 : 0.0
+        gl.uniform1f(U.u_in_game, ig)
+    }
+    {
+        const m = is_self ? my_motion : (gu.motion || {})
+        const dx = Math.cos(m.heading || 0)
+        const dy = Math.sin(m.heading || 0)
+        const active = m.moving ? 1.0 : 0.0
+        const since_ms = m.since || Date.now()
+        const age_secs = Math.max(0, (Date.now() - since_ms) / 1000)
+        const intensity = (typeof m.intensity === 'number') ? m.intensity : 0
+        if (U.u_motion_dir)       gl.uniform2f(U.u_motion_dir, dx, dy)
+        if (U.u_motion_active)    gl.uniform1f(U.u_motion_active, active)
+        if (U.u_motion_age_secs)  gl.uniform1f(U.u_motion_age_secs, age_secs)
+        if (U.u_motion_intensity) gl.uniform1f(U.u_motion_intensity, intensity)
+    }
+    if (info.side !== 0 && info.seam) {
+        const ax_top = canvas.width / 2
+        const ay_top = canvas.height / 2
+        const cx_top = canvas.width / 2  + (info.seam[0] - cam.x) * tile_px
+        const cy_top = canvas.height / 2 + (info.seam[1] - cam.y) * tile_px
+        gl.uniform2f(U.u_seam_a, ax_top, canvas.height - ay_top)
+        gl.uniform2f(U.u_seam_b, cx_top, canvas.height - cy_top)
+        gl.uniform1f(U.u_seam_side, -info.side)
+    } else {
+        gl.uniform1f(U.u_seam_side, 0.0)
+    }
+    gl.viewport(vx, vy, avatar_size_px, avatar_size_px)
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+}
+
+// Draw a single resolved field (color or shader) into the current viewport.
+// `seam` is a corner-room descriptor or null. tile_px is the tile size in
+// device pixels (passed to u_resolution).
+function paint_field_to_viewport(field, wx, wy, nbuf, time_secs, tile_px, seam, near_x, near_y, box_w, box_h, state_inst) {
+    if (!field || field.kind === 'empty') return
+    if (box_w === undefined) box_w = 1
+    if (box_h === undefined) box_h = 1
+    if (field.kind === 'color') {
+        gl.useProgram(solid_prog)
+        gl.enableVertexAttribArray(solid_uniforms.p)
+        gl.vertexAttribPointer(solid_uniforms.p, 2, gl.FLOAT, false, 0, 0)
+        gl.uniform3f(solid_uniforms.color, field.color_rgb[0], field.color_rgb[1], field.color_rgb[2])
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        return
+    }
+    // shader
+    const entry = get_program(field.shader_src)
+    if (!entry.ok) return
+    gl.useProgram(entry.program)
+    gl.enableVertexAttribArray(entry.attrib_p)
+    gl.vertexAttribPointer(entry.attrib_p, 2, gl.FLOAT, false, 0, 0)
+    const U = entry.uniforms
+    if (U.u_time)         gl.uniform1f (U.u_time, time_secs)
+    if (U.u_resolution)   gl.uniform2f (U.u_resolution, tile_px * box_w, tile_px * box_h)
+    if (U.u_box_size)     gl.uniform2f (U.u_box_size, box_w, box_h)
+    if (U.u_nearest_user) gl.uniform2f (U.u_nearest_user,
+                              (near_x === undefined ? 1e9 : near_x),
+                              (near_y === undefined ? 1e9 : near_y))
+    // Tiles don't have a motion concept — always zero.
+    if (U.u_motion_dir)       gl.uniform2f(U.u_motion_dir, 0.0, 0.0)
+    if (U.u_motion_active)    gl.uniform1f(U.u_motion_active, 0.0)
+    if (U.u_motion_age_secs)  gl.uniform1f(U.u_motion_age_secs, 0.0)
+    if (U.u_motion_intensity) gl.uniform1f(U.u_motion_intensity, 0.0)
+    if (U.u_tile)        gl.uniform2f (U.u_tile, wx, wy)
+    if (U.u_neighbors)   gl.uniform1fv(U.u_neighbors,
+                              nbuf || (paint_field_to_viewport._zeros ||= new Float32Array(9)))
+    // Visual pass (vs. state-update pass run separately). For stateful
+    // game-objects, bind the read texture so the shader can sample the
+    // current simulation state.
+    if (U.u_pass)     gl.uniform1f(U.u_pass, 1.0)
+    if (U.u_in_game)  gl.uniform1f(U.u_in_game, 0.0)
+    if (state_inst) {
+        if (U.u_iter)       gl.uniform1f(U.u_iter, state_inst.iter)
+        if (U.u_state_size) gl.uniform2f(U.u_state_size, state_inst.size, state_inst.size)
+        if (U.u_state) {
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, state_inst.read_tex)
+            gl.uniform1i(U.u_state, 0)
+        }
+        // Phase & counts (sourced from latest server decisions stashed
+        // on the instance during the state-update sweep).
+        const d = state_inst.decisions
+        if (U.u_phase) {
+            const phase_n = !d ? 0
+                          : d.phase === 'starting' ? 1
+                          : d.phase === 'playing'  ? 2
+                          : d.phase === 'ended'    ? 3
+                          : 0
+            gl.uniform1f(U.u_phase, phase_n)
+        }
+        if (U.u_countdown_secs)
+            gl.uniform1f(U.u_countdown_secs,
+                (d && typeof d.countdown_secs === 'number') ? d.countdown_secs : -1)
+        if (U.u_ready_count)
+            gl.uniform1f(U.u_ready_count, (d && d.ready_count) || 0)
+        if (U.u_players_count)
+            gl.uniform1f(U.u_players_count, (d && d.players_count) || 0)
+        // Small-board uniforms (tic-tac-toe etc.).
+        if (U.u_board) {
+            const buf = paint_field_to_viewport._board ||= new Float32Array(9)
+            const src = d && d.board
+            for (let i = 0; i < 9; i++) buf[i] = (src && src[i]) || 0
+            gl.uniform1fv(U.u_board, buf)
+        }
+        if (U.u_cursor_a) {
+            const ca = d && d.cursor_a
+            gl.uniform2f(U.u_cursor_a, ca ? ca[0] : 0, ca ? ca[1] : 0)
+        }
+        if (U.u_cursor_b) {
+            const cb = d && d.cursor_b
+            gl.uniform2f(U.u_cursor_b, cb ? cb[0] : 0, cb ? cb[1] : 0)
+        }
+        if (U.u_turn)   gl.uniform1f(U.u_turn,   (d && d.turn)   || 0)
+        if (U.u_winner) gl.uniform1f(U.u_winner, (d && d.winner) || 0)
+        if (U.u_ball) {
+            const b = d && d.ball
+            gl.uniform2f(U.u_ball, b ? b[0] : 0.5, b ? b[1] : 0.5)
+        }
+        if (U.u_score_a) gl.uniform1f(U.u_score_a, (d && d.score_a) || 0)
+        if (U.u_score_b) gl.uniform1f(U.u_score_b, (d && d.score_b) || 0)
+        // Local-optimistic paddle (pong). Only emit when we ARE one of
+        // the locked-in players; the same logic as the brain's paddle-
+        // update mirror, computed from our live local controller so the
+        // ghost paddle moves with no round-trip delay.
+        if (U.u_local_side) {
+            const players = d && d.players
+            let side = 0, local_y = 0.5
+            if (in_game.active && Array.isArray(players)) {
+                const my_idx = players.indexOf(me_pubkey)
+                if (my_idx === 0 || my_idx === 1) {
+                    const PADDLE_HALF = 0.10
+                    const half_lo = my_idx === 0 ? 0.0 : 0.5
+                    const half_hi = my_idx === 0 ? 0.5 : 1.0
+                    // Start from the server's last known position for
+                    // continuity, then override with mouse hover if any.
+                    const server_y = (my_idx === 0 ? d.cursor_a : d.cursor_b) || [0, 0.5]
+                    local_y = server_y[1]
+                    const m = my_controller.mouse
+                    if (m && m.x >= half_lo && m.x < half_hi) {
+                        local_y = m.y
+                    }
+                    local_y = Math.max(PADDLE_HALF,
+                                       Math.min(1 - PADDLE_HALF, local_y))
+                    side = my_idx + 1
+                }
+            }
+            gl.uniform1f(U.u_local_side, side)
+            if (U.u_local_paddle_y) gl.uniform1f(U.u_local_paddle_y, local_y)
+        }
+    }
+    if (seam) {
+        // seam endpoints in window pixels (gl_FragCoord-style, y up).
+        // Player is at canvas center; seam corner is in player-relative
+        // tile coords, mapped to screen, then y-flipped.
+        const ax_top = canvas.width  / 2
+        const ay_top = canvas.height / 2
+        const cx_top = canvas.width  / 2 + (seam.corner[0] - cam.x) * tile_px
+        const cy_top = canvas.height / 2 + (seam.corner[1] - cam.y) * tile_px
+        if (U.u_seam_a)    gl.uniform2f(U.u_seam_a, ax_top, canvas.height - ay_top)
+        if (U.u_seam_b)    gl.uniform2f(U.u_seam_b, cx_top, canvas.height - cy_top)
+        // Flip side sign because the y-flip inverts the cross product.
+        if (U.u_seam_side) gl.uniform1f(U.u_seam_side, -seam.side)
+    } else {
+        if (U.u_seam_side) gl.uniform1f(U.u_seam_side, 0.0)
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+}
+
+// Compute the type-tag grid's outer ring from neighboring rooms so each
+// edge tile knows the type of the actual tile across the room boundary.
+function fill_neighbor_edges(type_grid, room, N) {
+    const W = N + 2
+    const set = (gx, gy, tag) => { type_grid[gy * W + gx] = tag }
+    const tag_of = (room2, x, y) => {
+        if (!room2) return 0
+        const v2 = room2.shelf && room2.shelf[0]
+        if (!v2 || !v2.tiles) return 0
+        return resolve_tile(v2.tiles[`${x},${y}`], v2).type_tag
+    }
+    const n = neighbor(room, 'north')
+    const s = neighbor(room, 'south')
+    const e = neighbor(room, 'east')
+    const w = neighbor(room, 'west')
+    for (let x = 0; x < N; x++) set(x + 1, 0, tag_of(n, x, N - 1))
+    for (let x = 0; x < N; x++) set(x + 1, N + 1, tag_of(s, x, 0))
+    for (let y = 0; y < N; y++) set(0, y + 1, tag_of(w, N - 1, y))
+    for (let y = 0; y < N; y++) set(N + 1, y + 1, tag_of(e, 0, y))
+    set(0,     0,     tag_of(n && neighbor(n, 'west'),  N - 1, N - 1))
+    set(N + 1, 0,     tag_of(n && neighbor(n, 'east'),  0,     N - 1))
+    set(0,     N + 1, tag_of(s && neighbor(s, 'west'),  N - 1, 0))
+    set(N + 1, N + 1, tag_of(s && neighbor(s, 'east'),  0,     0))
+}
+
+// ---------- avatar editor UI ------------------------------------------------
+
+// Smiley template. Tweakable parameters live at the top — change the
+// values, change the helper functions, swap things out. The body of
+// user_main can be edited freely; the params just keep the common knobs
+// in one obvious place.
+//
+// When the editor opens for a fresh user, JS fills in randomized values for
+// these constants (per-tab) so different players look different by default.
+// Placeholders are written as %NAME% and replaced at editor-open time.
+const AVATAR_TEMPLATE = `// Define vec4 user_main(vec2 uv). uv is 0..1 across the avatar quad.
+// You may define helper functions; do NOT define main() — we write it.
+// Uniforms: u_time (seconds), u_resolution (avatar size px).
+// Seam clipping is handled automatically by the generated main().
+
+// ── parameters (tweak freely) ────────────────────────────────────────
+const vec3  SKIN        = vec3(%SKIN_R%, %SKIN_G%, %SKIN_B%);  // body color
+const float WOBBLE_AMP  = %WOBBLE_AMP%;   // border undulation amount
+const float WOBBLE_RATE = %WOBBLE_RATE%;  // border undulation speed
+const float EYE_X       = %EYE_X%;        // horizontal eye offset (±)
+const float EYE_Y       = %EYE_Y%;        // vertical eye offset
+const float EYE_SIZE    = %EYE_SIZE%;     // eye radius
+const float EYE_STRETCH = %EYE_STRETCH%;  // vertical eye stretch (1=round)
+const float EYE_DRIFT   = %EYE_DRIFT%;    // how far the eyes wander
+const float BLINK_RATE  = %BLINK_RATE%;   // seconds between blinks
+const float MOUTH_Y     = %MOUTH_Y%;      // mouth vertical position
+const float MOUTH_W     = %MOUTH_W%;      // mouth half-width
+const float MOUTH_LO    = %MOUTH_LO%;     // min curvature (frown↔flat)
+const float MOUTH_HI    = %MOUTH_HI%;     // max curvature (smile depth)
+const float MOUTH_RATE  = %MOUTH_RATE%;   // mouth shape drift rate
+// ────────────────────────────────────────────────────────────────────
+
+float hash(float n) { return fract(sin(n) * 43758.5453); }
+
+float vnoise(float t) {
+    float i = floor(t);
+    float f = fract(t);
+    float u = f * f * (3.0 - 2.0 * f);
+    return mix(hash(i), hash(i + 1.0), u);
+}
+
+float fbm(float t) {
+    float v = 0.0, amp = 0.5, freq = 1.0;
+    for (int i = 0; i < 4; i++) {
+        v += amp * vnoise(t * freq);
+        freq *= 2.13;
+        amp  *= 0.5;
+    }
+    return v;
+}
+
+vec4 user_main(vec2 uv) {
+    // uv.y=0 is the top of the rectangle (world y-down convention). The
+    // face is authored in math y-up (eyes at positive y, mouth at negative
+    // y), so flip y when constructing p.
+    vec2 p_face = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+
+    // ── motion-driven body squash/lean and bounce ──
+    // u_motion_dir is in world coords (+y = down). Flip y to face-space.
+    vec2 mdir = vec2(u_motion_dir.x, -u_motion_dir.y);
+    // express how much we lean / squash based on the smooth gait scalar.
+    // u_motion_intensity ramps up while pressing a key, decays otherwise,
+    // so a quick tap only nudges the body and sustained motion saturates.
+    float express = clamp(u_motion_intensity, 0.0, 1.0);
+    float squash = 0.10 * express;
+    vec2 along = mdir;
+    vec2 perp  = vec2(-mdir.y, mdir.x);
+    float pa = dot(p_face, along) / max(1.0 + squash, 1e-3);
+    float pb = dot(p_face, perp ) / max(1.0 - squash, 1e-3);
+    vec2 p = pa * along + pb * perp;
+    // gentle bounce while moving — amplitude follows intensity so it
+    // tapers off smoothly with the lean rather than cutting out.
+    p.y -= sin(u_motion_age_secs * 8.0) * 0.04 * express;
+
+    float a = atan(p.y, p.x);
+    float r = length(p);
+
+    // undulating boundary radius (continuous around the circle)
+    float wob = fbm(2.0 * cos(a) + u_time * WOBBLE_RATE)
+              + fbm(2.0 * sin(a) - u_time * WOBBLE_RATE * 0.7);
+    float face_r = 0.86 + WOBBLE_AMP * (wob - 1.0);
+
+    float edge = smoothstep(face_r + 0.025, face_r - 0.025, r);
+    if (edge <= 0.0) discard;
+
+    vec3 skin = SKIN * mix(0.85, 1.0, 1.0 - r);
+
+    // ── eyes ──
+    // While moving, pupils shift toward the direction of motion. While
+    // stopped, ambient fbm drift takes over.
+    vec2 look = mdir * 0.06 * express;
+    float blink_t = mod(u_time + fbm(u_time * 0.07) * 4.0, BLINK_RATE);
+    float blink   = 1.0 - smoothstep(0.0, 0.08, blink_t)
+                        * (1.0 - smoothstep(0.16, 0.24, blink_t));
+    vec2 dl = vec2(fbm(u_time * 0.5 + 1.7) - 0.5,
+                   fbm(u_time * 0.4 + 4.1) - 0.5) * EYE_DRIFT * (1.0 - express);
+    vec2 dr = vec2(fbm(u_time * 0.5 + 9.3) - 0.5,
+                   fbm(u_time * 0.4 + 6.8) - 0.5) * EYE_DRIFT * (1.0 - express);
+    float ey_stretch = EYE_STRETCH / max(blink, 0.05);
+    vec2 el = (p - (vec2(-EYE_X, EYE_Y) + dl + look)) * vec2(1.0, ey_stretch);
+    vec2 er = (p - (vec2( EYE_X, EYE_Y) + dr + look)) * vec2(1.0, ey_stretch);
+    float eyes = max(smoothstep(EYE_SIZE, EYE_SIZE - 0.03, length(el)),
+                     smoothstep(EYE_SIZE, EYE_SIZE - 0.03, length(er)));
+
+    // ── mouth ──
+    float curve = mix(MOUTH_LO, MOUTH_HI, fbm(u_time * MOUTH_RATE + 11.0));
+    float vert  = MOUTH_Y + 0.04 * (fbm(u_time * MOUTH_RATE * 0.9 + 22.0) - 0.5);
+    float halfw = MOUTH_W + 0.10 * (fbm(u_time * MOUTH_RATE * 0.75 + 33.0) - 0.5);
+    float arc_y    = curve * p.x * p.x + vert;
+    float arc_dist = abs(p.y - arc_y);
+    float mouth    = smoothstep(0.06, 0.03, arc_dist)
+                   * step(abs(p.x), halfw)
+                   * step(p.y, 0.0);
+
+    vec3 col = skin;
+    col = mix(col, vec3(0.10, 0.06, 0.05), eyes);
+    col = mix(col, vec3(0.25, 0.10, 0.08), mouth);
+    return vec4(col, edge);
+}`
+
+let my_avatar_frag = null // when set, included in our `users[me_pubkey].render`
+
+// Build a randomized version of AVATAR_TEMPLATE by substituting %NAME%
+// placeholders. Each parameter gets a sensible random range so the result
+// is always a recognizable face.
+function rand_in(lo, hi)       { return lo + Math.random() * (hi - lo) }
+function rand_choice(arr)      { return arr[Math.floor(Math.random() * arr.length)] }
+function fmt(n, d = 2)         { return n.toFixed(d) }
+function hsl_to_rgb(h, s, l) {
+    h = (h % 1 + 1) % 1
+    const a = s * Math.min(l, 1 - l)
+    const f = (n) => {
+        const k = (n + h * 12) % 12
+        return l - a * Math.max(-1, Math.min(Math.min(k - 3, 9 - k), 1))
+    }
+    return [f(0), f(8), f(4)]
+}
+function random_avatar_source() {
+    // skin: pick from a warm palette band (yellow → orange → pink → green → blue)
+    const hue = rand_choice([
+        rand_in(0.08, 0.18),   // yellow-orange
+        rand_in(0.95, 1.05),   // red/pink
+        rand_in(0.30, 0.45),   // green
+        rand_in(0.55, 0.65),   // blue
+        rand_in(0.75, 0.85),   // purple-magenta
+    ])
+    const sat = rand_in(0.55, 0.95)
+    const lit = rand_in(0.55, 0.75)
+    const [sr, sg, sb] = hsl_to_rgb(hue, sat, lit)
+
+    const eye_x       = rand_in(0.22, 0.38)
+    const eye_y       = rand_in(0.20, 0.40)
+    const eye_size    = rand_in(0.07, 0.14)
+    const eye_stretch = rand_in(0.9, 1.8)
+    const eye_drift   = rand_in(0.03, 0.10)
+    const blink_rate  = rand_in(2.5, 7.0)
+    const wobble_amp  = rand_in(0.04, 0.18)
+    const wobble_rate = rand_in(0.3, 1.2)
+    const mouth_y     = rand_in(-0.45, -0.20)
+    const mouth_w     = rand_in(0.25, 0.55)
+    const m_lo        = rand_in(-0.3, 0.4)
+    const m_hi        = rand_in(m_lo + 0.2, m_lo + 0.9)
+    const mouth_rate  = rand_in(0.10, 0.30)
+
+    const subs = {
+        SKIN_R: fmt(sr, 3), SKIN_G: fmt(sg, 3), SKIN_B: fmt(sb, 3),
+        WOBBLE_AMP: fmt(wobble_amp, 3), WOBBLE_RATE: fmt(wobble_rate, 3),
+        EYE_X: fmt(eye_x, 3), EYE_Y: fmt(eye_y, 3),
+        EYE_SIZE: fmt(eye_size, 3), EYE_STRETCH: fmt(eye_stretch, 3),
+        EYE_DRIFT: fmt(eye_drift, 3),
+        BLINK_RATE: fmt(blink_rate, 2),
+        MOUTH_Y: fmt(mouth_y, 3), MOUTH_W: fmt(mouth_w, 3),
+        MOUTH_LO: fmt(m_lo, 3), MOUTH_HI: fmt(m_hi, 3),
+        MOUTH_RATE: fmt(mouth_rate, 3),
+    }
+    return AVATAR_TEMPLATE.replace(/%(\w+)%/g, (_, k) => subs[k] !== undefined ? subs[k] : `%${k}%`)
+}
+
+const editor   = document.getElementById('editor')
+const editor_src = document.getElementById('editor_src')
+const editor_err = document.getElementById('editor_err')
+// initial seed: a randomized template so this tab has its own face. Also
+// auto-apply it (compile-check first) so other tabs see your face without
+// you needing to open the editor.
+editor_src.value = random_avatar_source()
+{
+    const initial_src = editor_src.value
+    const entry = get_program(initial_src)
+    if (entry.ok) my_avatar_frag = initial_src
+    // No shelf merge yet — maybe_post_self() will pick this up on its next
+    // call once we've loaded the room shelf.
+}
+
+function open_editor() {
+    editor.classList.add('open')
+    editor_src.focus()
+    editor_src.select()
+}
+function close_editor() {
+    editor.classList.remove('open')
+}
+function apply_editor() {
+    if (!me_pubkey) return
+    const src = editor_src.value
+    // try compiling first; if it fails, show the error and don't broadcast
+    const entry = get_program(src)
+    if (!entry.ok) {
+        editor_err.textContent = entry.error || 'compile failed'
+        return
+    }
+    editor_err.textContent = ''
+    my_avatar_frag = src
+    // shelf-merge into our user record so other clients see it
+    const cur = current_room()
+    if (cur.shelf[0]) {
+        const change = shelf_merge(cur.shelf, {
+            users: { [me_pubkey]: { render: { type: 'shader', frag: src } } }
+        })
+        if (change) server_get(cur.comm_url).merge(cur.key, change)
+    }
+    close_editor()
+}
+function clear_editor() {
+    if (!me_pubkey) return
+    my_avatar_frag = null
+    editor_err.textContent = ''
+    const cur = current_room()
+    if (cur.shelf[0]) {
+        const change = shelf_merge(cur.shelf, {
+            users: { [me_pubkey]: { render: null } }
+        })
+        if (change) server_get(cur.comm_url).merge(cur.key, change)
+    }
+    close_editor()
+}
+document.getElementById('editor_apply').addEventListener('click', apply_editor)
+document.getElementById('editor_clear').addEventListener('click', clear_editor)
+document.getElementById('editor_random').addEventListener('click', () => {
+    editor_src.value = random_avatar_source()
+    editor_err.textContent = ''
+})
+addEventListener('keydown', (e) => {
+    if (e.key === '`' || e.key === '~') {
+        e.preventDefault()
+        if (editor.classList.contains('open')) close_editor()
+        else open_editor()
+    } else if (editor.classList.contains('open')) {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); apply_editor() }
+        if (e.key === 'Escape') { e.preventDefault(); close_editor() }
+    }
+})
+
+
+// ---------- world editor (full-screen) --------------------------------------
+//
+// Three modes:
+//   tile       — show current room as a tile grid + 4 cardinal buttons.
+//                Click a tile → mode pick_tile. Click a cardinal → pick_room.
+//   pick_tile  — side-by-side base + overlay choosers for one tile.
+//                Selecting writes through shelf_merge to the room.
+//   pick_room  — list of all subscribed rooms, plus a "no neighbor" button.
+//                Selecting writes the room's <dir> field to the chosen key.
+//
+// Thumbnails and the live room view are rendered on a *second* WebGL
+// canvas so we don't have to interleave with the main render. It has its
+// own program cache (compiled from the same shader sources).
+
+let wedit_open = false
+let wedit_mode = 'tile'      // 'tile' | 'pick_tile' | 'pick_room'
+let wedit_pick_xy  = null    // [x, y] of the tile being edited
+let wedit_pick_dir = null    // 'north' | 'south' | 'east' | 'west'
+
+const wedit_root = document.getElementById('wedit')
+const wedit_modes = {
+    tile:       document.getElementById('wedit_mode_tile'),
+    pick_tile:  document.getElementById('wedit_mode_pick_tile'),
+    pick_room:  document.getElementById('wedit_mode_pick_room'),
+}
+const wedit_title    = document.getElementById('wedit_title')
+const wedit_subtitle = document.getElementById('wedit_subtitle')
+const wedit_back     = document.getElementById('wedit_back')
+const wedit_close_b  = document.getElementById('wedit_close')
+const wedit_toggle   = document.getElementById('wedit_toggle')
+const pick_base_grid    = document.getElementById('pick_base_grid')
+const pick_overlay_grid = document.getElementById('pick_overlay_grid')
+const pick_room_grid    = document.getElementById('pick_room_grid')
+const pick_room_clear   = document.getElementById('pick_room_clear')
+
+// dedicated WebGL context for editor renders
+const wgl_canvas = document.createElement('canvas')
+wgl_canvas.width = 600; wgl_canvas.height = 600
+const wgl = wgl_canvas.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: true })
+const wgl_quad = wgl.createBuffer()
+wgl.bindBuffer(wgl.ARRAY_BUFFER, wgl_quad)
+wgl.bufferData(wgl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), wgl.STATIC_DRAW)
+const wgl_program_cache = new Map()
+function wgl_build(vs_src, fs_src) {
+    const vs = wgl.createShader(wgl.VERTEX_SHADER)
+    wgl.shaderSource(vs, vs_src); wgl.compileShader(vs)
+    if (!wgl.getShaderParameter(vs, wgl.COMPILE_STATUS)) throw new Error('vs: ' + wgl.getShaderInfoLog(vs))
+    const fs = wgl.createShader(wgl.FRAGMENT_SHADER)
+    wgl.shaderSource(fs, fs_src); wgl.compileShader(fs)
+    if (!wgl.getShaderParameter(fs, wgl.COMPILE_STATUS)) throw new Error('fs: ' + wgl.getShaderInfoLog(fs))
+    const p = wgl.createProgram()
+    wgl.attachShader(p, vs); wgl.attachShader(p, fs); wgl.linkProgram(p)
+    if (!wgl.getProgramParameter(p, wgl.LINK_STATUS)) throw new Error('link: ' + wgl.getProgramInfoLog(p))
+    return p
+}
+function wgl_get_program(user_main_src) {
+    let entry = wgl_program_cache.get(user_main_src)
+    if (entry) return entry
+    entry = { program: null, ok: false, error: null, uniforms: {}, attrib_p: -1 }
+    try {
+        const fs_src = SHARED_FS_PRELUDE + '\n' + user_main_src + '\n' + SHARED_FS_EPILOGUE
+        const p = wgl_build(SHARED_VS, fs_src)
+        entry.program = p
+        entry.attrib_p = wgl.getAttribLocation(p, 'p')
+        entry.uniforms = {}
+        for (const u of ['u_time','u_resolution','u_tile','u_neighbors[0]','u_seam_a','u_seam_b',
+                         'u_seam_side','u_nearest_user','u_box_size',
+                         'u_motion_dir','u_motion_active','u_motion_age_secs','u_motion_intensity']) {
+            const key = u.replace('[0]', '')
+            entry.uniforms[key] = wgl.getUniformLocation(p, u)
+        }
+        entry.ok = true
+    } catch (e) { entry.error = e.message }
+    wgl_program_cache.set(user_main_src, entry)
+    return entry
+}
+const wgl_solid_prog = wgl_build(SHARED_VS, SOLID_FS)
+const wgl_solid_u = {
+    p:     wgl.getAttribLocation(wgl_solid_prog, 'p'),
+    color: wgl.getUniformLocation(wgl_solid_prog, 'u_color'),
+}
+
+const _wgl_zeros = new Float32Array(9)
+function wgl_paint(field, viewport, opts) {
+    // Paint a resolved field into the wgl viewport [x, y, w, h] (gl_FragCoord-style).
+    if (!field || field.kind === 'empty') return
+    const time_secs = (Date.now() % 3_600_000) / 1000
+    const tile_px = opts.tile_px || viewport[2]
+    const wx = opts.wx || 0, wy = opts.wy || 0
+    const nb = opts.nb || _wgl_zeros
+    const bw = opts.bw || 1, bh = opts.bh || 1
+    wgl.bindBuffer(wgl.ARRAY_BUFFER, wgl_quad)
+    wgl.viewport(viewport[0], viewport[1], viewport[2], viewport[3])
+    if (field.kind === 'color') {
+        wgl.useProgram(wgl_solid_prog)
+        wgl.enableVertexAttribArray(wgl_solid_u.p)
+        wgl.vertexAttribPointer(wgl_solid_u.p, 2, wgl.FLOAT, false, 0, 0)
+        wgl.uniform3f(wgl_solid_u.color, field.color_rgb[0], field.color_rgb[1], field.color_rgb[2])
+        wgl.drawArrays(wgl.TRIANGLE_STRIP, 0, 4)
+        return
+    }
+    const entry = wgl_get_program(field.shader_src)
+    if (!entry.ok) return
+    wgl.useProgram(entry.program)
+    wgl.enableVertexAttribArray(entry.attrib_p)
+    wgl.vertexAttribPointer(entry.attrib_p, 2, wgl.FLOAT, false, 0, 0)
+    const U = entry.uniforms
+    if (U.u_time)              wgl.uniform1f(U.u_time, time_secs)
+    if (U.u_resolution)        wgl.uniform2f(U.u_resolution, tile_px * bw, tile_px * bh)
+    if (U.u_box_size)          wgl.uniform2f(U.u_box_size, bw, bh)
+    if (U.u_nearest_user)      wgl.uniform2f(U.u_nearest_user, 1e9, 1e9)
+    if (U.u_motion_dir)        wgl.uniform2f(U.u_motion_dir, 0, 0)
+    if (U.u_motion_active)     wgl.uniform1f(U.u_motion_active, 0)
+    if (U.u_motion_age_secs)   wgl.uniform1f(U.u_motion_age_secs, 0)
+    if (U.u_motion_intensity)  wgl.uniform1f(U.u_motion_intensity, 0)
+    if (U.u_tile)              wgl.uniform2f(U.u_tile, wx, wy)
+    if (U.u_neighbors)         wgl.uniform1fv(U.u_neighbors, nb)
+    if (U.u_seam_side)         wgl.uniform1f(U.u_seam_side, 0)
+    wgl.drawArrays(wgl.TRIANGLE_STRIP, 0, 4)
+}
+
+// Render an entire room into the wgl canvas at (cx, cy, csize) with thin
+// black grid lines. Returns nothing; caller copies the result via drawImage.
+function wgl_render_room(room_v, csize, draw_grid) {
+    if (!csize) csize = wgl_canvas.width
+    if (wgl_canvas.width !== csize || wgl_canvas.height !== csize) {
+        wgl_canvas.width = csize
+        wgl_canvas.height = csize
+    }
+    wgl.viewport(0, 0, csize, csize)
+    wgl.disable(wgl.SCISSOR_TEST)
+    wgl.clearColor(0, 0, 0, 1)
+    wgl.clear(wgl.COLOR_BUFFER_BIT)
+    if (!room_v || !room_v.tiles) return
+    const N = room_v.N || 10
+    const cell = csize / N
+    // Build a per-tile resolved + neighbor buffer (real same-room neighbors only).
+    const resolved = new Array(N * N)
+    const grid = new Float32Array((N + 2) * (N + 2))
+    for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+            const t = room_v.tiles[`${x},${y}`]
+            const rt = resolve_tile(t, room_v)
+            resolved[y * N + x] = rt
+            grid[(y + 1) * (N + 2) + (x + 1)] = rt.type_tag
+        }
+    }
+    // pass 1: bases
+    wgl.disable(wgl.BLEND)
+    for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+            const rt = resolved[y * N + x]
+            const vx = Math.round(x * cell)
+            const vy = Math.round((N - 1 - y) * cell) // gl y-up
+            const vw = Math.round((x + 1) * cell) - vx
+            const vh = Math.round((N - y) * cell) - vy
+            const nb = new Float32Array(9)
+            let i = 0
+            const W = N + 2
+            for (let dy = -1; dy <= 1; dy++)
+                for (let dx = -1; dx <= 1; dx++)
+                    nb[i++] = grid[(y + 1 + dy) * W + (x + 1 + dx)]
+            const wx = (room_v.world_offset ? room_v.world_offset[0] : 0) + x
+            const wy = (room_v.world_offset ? room_v.world_offset[1] : 0) + y
+            wgl_paint(rt.base, [vx, vy, vw, vh], { tile_px: cell, wx, wy, nb })
+        }
+    }
+    // pass 2: overlays (sorted bottom-to-top)
+    const overlays = []
+    for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+            const rt = resolved[y * N + x]
+            if (rt.overlay) overlays.push({ rt, x, y })
+        }
+    }
+    overlays.sort((a, b) => a.y - b.y)
+    wgl.enable(wgl.BLEND)
+    wgl.blendFunc(wgl.SRC_ALPHA, wgl.ONE_MINUS_SRC_ALPHA)
+    for (const it of overlays) {
+        const [bw, bh] = it.rt.overlay_box || [1, 1]
+        const half_w = (bw - 1) / 2
+        const lo_x = it.x - half_w
+        const lo_y = it.y - (bh - 1)
+        const vx = Math.round(lo_x * cell)
+        const vy = Math.round((N - lo_y - bh) * cell)
+        const vw = Math.round((lo_x + bw) * cell) - vx
+        const vh = Math.round((N - lo_y) * cell) - vy
+        const wx = (room_v.world_offset ? room_v.world_offset[0] : 0) + lo_x
+        const wy = (room_v.world_offset ? room_v.world_offset[1] : 0) + lo_y
+        wgl_paint(it.rt.overlay, [vx, vy, vw, vh], { tile_px: cell, wx, wy, bw, bh })
+    }
+    wgl.disable(wgl.BLEND)
+}
+
+// Render a single library item into a small canvas (returns Promise<void>
+// after one drawImage tick — we return synchronously since toDataURL is sync).
+function wgl_render_lib_swatch(out_canvas, room_v, id) {
+    const e = lib_lookup(room_v, id)
+    if (!e) return
+    const csize = out_canvas.width
+    wgl_canvas.width = csize; wgl_canvas.height = csize
+    wgl.viewport(0, 0, csize, csize)
+    wgl.disable(wgl.SCISSOR_TEST)
+    wgl.clearColor(0, 0, 0, 1)
+    wgl.clear(wgl.COLOR_BUFFER_BIT)
+    const field = {
+        kind: 'shader', shader_src: e.src,
+        box: e.box || [1, 1],
+        walkable: e.walkable !== false,
+    }
+    const [bw, bh] = e.box || [1, 1]
+    // Render with all neighbors == self so edge_blend gives a clean center.
+    const nb = new Float32Array(9)
+    const tag = type_tag_for('id:' + id)
+    for (let i = 0; i < 9; i++) nb[i] = tag
+    wgl_paint(field, [0, 0, csize, csize], { tile_px: csize / Math.max(bw, bh), nb, bw, bh })
+    const ctx = out_canvas.getContext('2d')
+    ctx.clearRect(0, 0, csize, csize)
+    ctx.drawImage(wgl_canvas, 0, 0)
+}
+
+// ── tile-mode: render directly into the main canvas ─────────────────────
+//
+// Layout in device pixels (computed each frame): center room takes 75% of
+// the smaller canvas dim, with 4 cardinal neighbors hugging it at 12.5%
+// each. wedit_layout caches the rects for click hit-testing.
+//
+//                    [ N ]
+//             [ W ] [center] [ E ]
+//                    [ S ]
+//
+let wedit_layout = null
+
+function wedit_compute_layout() {
+    const W = canvas.width, H = canvas.height
+    const u = Math.min(W, H)
+    const dpr = devicePixelRatio || 1
+    const gap = Math.max(1, Math.round(dpr))      // ~1 css px between rooms
+    const center_size = Math.floor(u * 0.75)
+    const side_size   = Math.floor(u * 0.125) - gap
+    const cx = Math.floor((W - center_size) / 2)
+    const cy = Math.floor((H - center_size) / 2)
+    const center = { x: cx, y: cy, w: center_size, h: center_size }
+    const north = { x: cx + (center_size - side_size) / 2, y: cy - side_size - gap,        w: side_size, h: side_size, dir: 'north' }
+    const south = { x: cx + (center_size - side_size) / 2, y: cy + center_size + gap,      w: side_size, h: side_size, dir: 'south' }
+    const west  = { x: cx - side_size - gap,                y: cy + (center_size - side_size) / 2, w: side_size, h: side_size, dir: 'west'  }
+    const east  = { x: cx + center_size + gap,              y: cy + (center_size - side_size) / 2, w: side_size, h: side_size, dir: 'east'  }
+    return { center, north, south, west, east, gap }
+}
+
+// Paint a room into a rect (x, y in top-left coords, w/h in device px).
+// gap_px > 0 leaves a black 1-px seam between adjacent tile bases (the
+// cleared black background shows through). Overlays span their full
+// box without gaps so trees etc. aren't sliced.
+function wedit_paint_room_to_rect(room_v, rect, time_secs, gap_px) {
+    if (!room_v || !room_v.tiles) return
+    const N = room_v.N || 10
+    const cell = rect.w / N
+    const tile_px = cell
+    // Build resolved tiles + neighbor type-tag grid (real same-room
+    // neighbors only — for thumbnails we don't fetch the neighbor rooms'
+    // outer tiles; that's a future polish if needed).
+    const resolved = new Array(N * N)
+    const grid = new Float32Array((N + 2) * (N + 2))
+    for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+            const t = room_v.tiles[`${x},${y}`]
+            const rt = resolve_tile(t, room_v)
+            resolved[y * N + x] = rt
+            grid[(y + 1) * (N + 2) + (x + 1)] = rt.type_tag
+        }
+    }
+    // World-tile origin for this room (so noise patterns stay continuous
+    // with the live world — observatory's stars line up etc.).
+    const wox = (room_v.world_offset ? room_v.world_offset[0] : 0)
+    const woy = (room_v.world_offset ? room_v.world_offset[1] : 0)
+
+    // gl viewport y is bottom-up; convert top-left rect → bottom-left.
+    const rect_gl_y = canvas.height - (rect.y + rect.h)
+
+    // pass 1: bases (no blending)
+    const g = gap_px || 0
+    gl.disable(gl.BLEND)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad_buf)
+    for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+            const rt = resolved[y * N + x]
+            // Tile rect within the room rect (top-left). Subtract gap on
+            // the right/bottom edges (interior tiles) so a thin black
+            // seam from the cleared canvas shows through.
+            const tx_lo = rect.x + Math.round(x * cell)
+            const tx_hi = rect.x + Math.round((x + 1) * cell) - (x < N - 1 ? g : 0)
+            const ty_lo = rect.y + Math.round(y * cell)
+            const ty_hi = rect.y + Math.round((y + 1) * cell) - (y < N - 1 ? g : 0)
+            const vx = tx_lo
+            const vy = canvas.height - ty_hi
+            const vw = tx_hi - tx_lo
+            const vh = ty_hi - ty_lo
+            const nb = new Float32Array(9)
+            let i = 0
+            const W2 = N + 2
+            for (let dy = -1; dy <= 1; dy++)
+                for (let dx = -1; dx <= 1; dx++)
+                    nb[i++] = grid[(y + 1 + dy) * W2 + (x + 1 + dx)]
+            const wx = wox + x, wy = woy + y
+            gl.viewport(vx, vy, vw, vh)
+            paint_field_to_viewport(rt.base, wx, wy, nb, time_secs, tile_px, null, 1e9, 1e9)
+        }
+    }
+    // pass 2: overlays (front-to-back y-sorted)
+    const overlays = []
+    for (let y = 0; y < N; y++)
+        for (let x = 0; x < N; x++) {
+            const rt = resolved[y * N + x]
+            if (rt.overlay) overlays.push({ rt, x, y })
+        }
+    overlays.sort((a, b) => a.y - b.y)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    for (const it of overlays) {
+        const [bw, bh] = it.rt.overlay_box || [1, 1]
+        const half_w = (bw - 1) / 2
+        const lo_x = it.x - half_w
+        const lo_y = it.y - (bh - 1)
+        const tx_lo = rect.x + Math.round(lo_x * cell)
+        const tx_hi = rect.x + Math.round((lo_x + bw) * cell)
+        const ty_lo = rect.y + Math.round(lo_y * cell)
+        const ty_hi = rect.y + Math.round((lo_y + bh) * cell)
+        const vx = tx_lo
+        const vy = canvas.height - ty_hi
+        const vw = tx_hi - tx_lo
+        const vh = ty_hi - ty_lo
+        const wx = wox + lo_x, wy = woy + lo_y
+        gl.viewport(vx, vy, vw, vh)
+        paint_field_to_viewport(it.rt.overlay, wx, wy, null, time_secs, tile_px, null, 1e9, 1e9, bw, bh)
+    }
+    gl.disable(gl.BLEND)
+}
+
+// "+" hints on cardinal slots that have no room yet — drawn on the 2D
+// overlay canvas (same device-pixel frame as wedit_layout). Tapping one
+// opens the room picker, where "new room…" lives.
+function wedit_draw_empty_neighbor_hints() {
+    if (!wedit_layout) return
+    const cur = current_room()
+    octx.save()
+    for (const dir of ['north', 'south', 'east', 'west']) {
+        const nb = neighbor(cur, dir)
+        if (nb && nb.shelf[0]) continue
+        const r = wedit_layout[dir]
+        octx.strokeStyle = 'rgba(90, 150, 230, 0.55)'
+        octx.setLineDash([8, 8])
+        octx.lineWidth = Math.max(1, Math.round((devicePixelRatio || 1)))
+        octx.strokeRect(r.x + 3, r.y + 3, r.w - 6, r.h - 6)
+        octx.fillStyle = 'rgba(90, 150, 230, 0.85)'
+        octx.textAlign = 'center'
+        octx.textBaseline = 'middle'
+        octx.font = Math.round(r.h * 0.38) + 'px monospace'
+        octx.fillText('+', r.x + r.w / 2, r.y + r.h / 2 - r.h * 0.06)
+        octx.font = Math.round(r.h * 0.12) + 'px monospace'
+        octx.fillText(dir, r.x + r.w / 2, r.y + r.h * 0.78)
+    }
+    octx.restore()
+}
+
+// Top-level: black canvas + center room + 4 neighbor rooms (where present).
+function wedit_render_main() {
+    wedit_layout = wedit_compute_layout()
+    const time_secs = (Date.now() % 3_600_000) / 1000
+    gl.disable(gl.SCISSOR_TEST)
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.clearColor(0, 0, 0, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    const cur = current_room()
+    wedit_paint_room_to_rect(cur.shelf[0], wedit_layout.center, time_secs, wedit_layout.gap)
+    for (const dir of ['north', 'south', 'east', 'west']) {
+        const nb = neighbor(cur, dir)
+        if (nb && nb.shelf[0]) {
+            wedit_paint_room_to_rect(nb.shelf[0], wedit_layout[dir], time_secs, 0)
+        }
+        // (no-neighbor cells stay black — the click target is still active)
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height)
+}
+
+function wedit_set_mode(name) {
+    wedit_mode = name
+    for (const [k, el] of Object.entries(wedit_modes)) el.classList.toggle('active', k === name)
+    wedit_back.style.display = (name === 'tile') ? 'none' : ''
+    // tile-mode hides the toolbar so the shaders fill the screen entirely.
+    wedit_root.classList.toggle('tile-mode', name === 'tile')
+    if (name === 'pick_tile') wedit_subtitle.textContent = '· tile (' + wedit_pick_xy.join(',') + ') in ' + current_room_key
+    else if (name === 'pick_room') wedit_subtitle.textContent = '· choose ' + wedit_pick_dir + ' neighbor for ' + current_room_key
+    else wedit_subtitle.textContent = ''
+    if (name === 'pick_tile') wedit_build_pick_tile_grids()
+    if (name === 'pick_room') wedit_build_pick_room_grid()
+    wedit_update_room_panel()
+}
+
+function wedit_set_open(on) {
+    wedit_open = !!on
+    wedit_root.classList.toggle('open', wedit_open)
+    wedit_toggle.classList.toggle('on', wedit_open)
+    if (wedit_open) wedit_set_mode('tile')
+    else wedit_root.classList.remove('tile-mode')
+}
+
+function wedit_build_pick_tile_grids() {
+    const cur = current_room()
+    const v = cur.shelf[0]
+    if (!v || !v.lib) return
+    const cur_tile = v.tiles[wedit_pick_xy[0] + ',' + wedit_pick_xy[1]] || {}
+    const slots = tile_to_slots(cur_tile)
+    const cur_base_id    = slots.base    && slots.base.src_id
+    const cur_overlay_id = slots.overlay && slots.overlay.src_id
+    const bases = [], overlays = []
+    for (const [id, e] of Object.entries(v.lib)) {
+        if (e.kind === 'overlay') overlays.push(id)
+        else bases.push(id) // default any non-overlay to base
+    }
+    bases.sort(); overlays.sort()
+    pick_base_grid.innerHTML = ''
+    pick_overlay_grid.innerHTML = ''
+    // ✨ conjure first (the hero feature — always visible without scrolling),
+    // then in-flight conjures as pulsing "under construction" placeholders,
+    // then the library.
+    pick_base_grid.appendChild(wedit_swatch_conjure('base'))
+    pick_overlay_grid.appendChild(wedit_swatch_conjure('overlay'))
+    for (const j of wedit_room_jobs()) {
+        if (j.status !== 'pending' && j.status !== 'working') continue
+        const grid = j.kind === 'overlay' ? pick_overlay_grid : pick_base_grid
+        grid.appendChild(wedit_swatch_construction(j))
+    }
+    for (const id of bases) {
+        const sw = wedit_swatch(id, id === cur_base_id)
+        sw.addEventListener('click', () => wedit_apply_base(id))
+        wedit_render_swatch_canvas(sw.querySelector('canvas'), v, id)
+        pick_base_grid.appendChild(sw)
+    }
+    // overlay "none" option
+    {
+        const sw = wedit_swatch_none(!cur_overlay_id)
+        sw.addEventListener('click', () => wedit_apply_overlay(null))
+        pick_overlay_grid.appendChild(sw)
+    }
+    for (const id of overlays) {
+        const sw = wedit_swatch(id, id === cur_overlay_id)
+        sw.addEventListener('click', () => wedit_apply_overlay(id))
+        wedit_render_swatch_canvas(sw.querySelector('canvas'), v, id)
+        pick_overlay_grid.appendChild(sw)
+    }
+    _pick_tile_fingerprint = wedit_pick_fingerprint()
+    wedit_update_jobs_line()
+}
+
+// ── conjure (AI shader generation) ──────────────────────────────────────
+let _pick_tile_fingerprint = ''
+
+// Recent conjure jobs for the current room, newest first.
+function wedit_room_jobs() {
+    const ai = room_get(current_comm_url, 'ai')
+    const jobs = (ai.shelf[0] && ai.shelf[0].jobs) || {}
+    const now = Date.now()
+    return Object.values(jobs)
+        .filter(j => j && j.room === current_room_key && j.t && now - j.t < 15 * 60 * 1000)
+        .sort((a, b) => b.t - a.t)
+}
+
+// Rebuild trigger: the picker refreshes when the lib changes (a conjured
+// shader landed) OR any relevant job changes status.
+function wedit_pick_fingerprint() {
+    const v = current_room().shelf[0]
+    const lib_n = v && v.lib ? Object.keys(v.lib).length : 0
+    return lib_n + '|' + wedit_room_jobs().map(j => j.status).join(',')
+}
+
+// "Under construction" placeholder — pulses where the tile will appear.
+function wedit_swatch_construction(job) {
+    const sw = document.createElement('div')
+    sw.className = 'swatch constructing'
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = '#1a1810'; ctx.fillRect(0, 0, 64, 64)
+    ctx.strokeStyle = '#c9a227'; ctx.lineWidth = 5
+    for (let i = -64; i < 128; i += 16) {
+        ctx.beginPath(); ctx.moveTo(i, 64); ctx.lineTo(i + 64, 0); ctx.stroke()
+    }
+    ctx.font = '24px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    ctx.fillText('🔨', 32, 34)
+    const lbl = document.createElement('div'); lbl.className = 'name'
+    lbl.textContent = '“' + String(job.prompt || '').slice(0, 11) + '…”'
+    sw.appendChild(c); sw.appendChild(lbl)
+    sw.title = '"' + (job.prompt || '') + '" — under construction'
+    return sw
+}
+
+function wedit_swatch_conjure(kind) {
+    const sw = document.createElement('div')
+    sw.className = 'swatch'
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = '#141a26'; ctx.fillRect(0, 0, 64, 64)
+    ctx.font = '28px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    ctx.fillText('✨', 32, 34)
+    const lbl = document.createElement('div'); lbl.className = 'name'; lbl.textContent = 'conjure…'
+    sw.appendChild(c); sw.appendChild(lbl)
+    sw.addEventListener('click', () => wedit_conjure(kind))
+    return sw
+}
+
+function wedit_conjure(kind) {
+    const text = window.prompt(
+        'Describe the ' + kind + ' shader to conjure (the AI writes the GLSL):')
+    if (!text || !text.trim()) return
+    const id = 'gen_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+    const ai = room_get(current_comm_url, 'ai')
+    const change = shelf_merge(ai.shelf, { jobs: { [id]: {
+        prompt: text.trim(), room: current_room_key, lib_id: id, kind,
+        requester: me_pubkey, t: Date.now(), status: 'pending',
+    } } })
+    if (change) server_get(current_comm_url).merge('ai', change)
+    wedit_update_jobs_line()
+}
+
+// Status line under the pickers: this room's recent conjure jobs, plus a
+// capture-lock readout for the picked tile (capture rooms).
+function wedit_update_jobs_line() {
+    const el = document.getElementById('pick_tile_jobs')
+    if (!el) return
+    const ai = room_get(current_comm_url, 'ai')
+    const jobs = (ai.shelf[0] && ai.shelf[0].jobs) || {}
+    const now = Date.now()
+    const mine = Object.values(jobs)
+        .filter(j => j && j.room === current_room_key && j.t && now - j.t < 15 * 60 * 1000)
+        .sort((a, b) => b.t - a.t).slice(0, 4)
+    const parts = mine.map(j => {
+        const label = '✨ "' + String(j.prompt || '').slice(0, 36) + '"'
+        if (j.status === 'pending') return label + ' — waiting for the smith…'
+        if (j.status === 'working') return label + ' — conjuring (' + Math.round((now - (j.started || j.t)) / 1000) + 's)'
+        if (j.status === 'done')    return label + ' — done in ' + (j.secs || '?') + 's ✓'
+        if (j.status === 'denied')  return label + ' — ' + (j.reason || 'budget spent')
+        if (j.status === 'failed')  return label + ' — failed: ' + (j.error || '?')
+        return label
+    })
+    const v = current_room().shelf[0]
+    if (v && v.access === 'capture' && wedit_pick_xy) {
+        const t = v.tiles && v.tiles[wedit_pick_xy.join(',')]
+        const cap = t && t.cap
+        const lock_ms = (typeof v.capture_secs === 'number' ? v.capture_secs : 300) * 1000
+        if (cap && cap.t && now < cap.t + lock_ms) {
+            const left = Math.ceil((cap.t + lock_ms - now) / 1000)
+            const who = cap.by === me_pubkey ? 'you' : String(cap.by).slice(0, 8)
+            parts.unshift(`🔒 this tile is captured by ${who} — ${left}s left`)
+        } else {
+            parts.unshift('🏳 this tile is free to capture')
+        }
+    }
+    el.textContent = parts.join('   ·   ')
+}
+
+// While the picker is open: keep the job line fresh, and rebuild the grids
+// when a conjured shader lands or a job changes status (placeholder ⇄ real).
+setInterval(() => {
+    if (!wedit_open || wedit_mode !== 'pick_tile') return
+    wedit_update_jobs_line()
+    if (wedit_pick_fingerprint() !== _pick_tile_fingerprint) {
+        wedit_build_pick_tile_grids()
+    }
+}, 2000)
+
+function wedit_swatch(name, selected) {
+    const sw = document.createElement('div')
+    sw.className = 'swatch' + (selected ? ' sel' : '')
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64
+    const lbl = document.createElement('div'); lbl.className = 'name'; lbl.textContent = name
+    sw.appendChild(c); sw.appendChild(lbl)
+    return sw
+}
+function wedit_swatch_none(selected) {
+    const sw = document.createElement('div')
+    sw.className = 'swatch' + (selected ? ' sel' : '')
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = '#222'; ctx.fillRect(0, 0, 64, 64)
+    ctx.strokeStyle = '#666'; ctx.beginPath()
+    ctx.moveTo(8, 8); ctx.lineTo(56, 56); ctx.moveTo(56, 8); ctx.lineTo(8, 56); ctx.stroke()
+    const lbl = document.createElement('div'); lbl.className = 'name'; lbl.textContent = '(none)'
+    sw.appendChild(c); sw.appendChild(lbl)
+    return sw
+}
+function wedit_render_swatch_canvas(out_canvas, room_v, id) {
+    try { wgl_render_lib_swatch(out_canvas, room_v, id) }
+    catch (e) { console.warn('swatch render failed for', id, e) }
+}
+
+// Write a new BASE game-object onto the picked tile.
+function wedit_apply_base(src_id) {
+    const cur = current_room()
+    if (!cur.shelf[0]) return
+    const xy = wedit_pick_xy[0] + ',' + wedit_pick_xy[1]
+    const change = shelf_merge(cur.shelf,
+        { tiles: { [xy]: { base: { src_id } } } })
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+    wedit_set_mode('tile')
+}
+
+// Write a new OVERLAY game-object (or clear it) onto the picked tile.
+function wedit_apply_overlay(src_id) {
+    const cur = current_room()
+    if (!cur.shelf[0]) return
+    const xy = wedit_pick_xy[0] + ',' + wedit_pick_xy[1]
+    const change = shelf_merge(cur.shelf,
+        { tiles: { [xy]: { overlay: src_id ? { src_id } : null } } })
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+    wedit_set_mode('tile')
+}
+
+function wedit_build_pick_room_grid() {
+    pick_room_grid.innerHTML = ''
+    // Collect all rooms we know about across all servers.
+    const items = []
+    for (const srv of servers.values()) {
+        for (const [key, room] of srv.rooms) {
+            if (!room.shelf[0]) continue
+            // Only show same-server rooms for now (simpler refs).
+            if (srv.comm_url !== current_room().comm_url) continue
+            items.push({ key, room })
+        }
+    }
+    items.sort((a, b) => a.key.localeCompare(b.key))
+    for (const { key, room } of items) {
+        const sw = document.createElement('div')
+        sw.className = 'swatch' + (room === neighbor(current_room(), wedit_pick_dir) ? ' sel' : '')
+        const c = document.createElement('canvas'); c.width = 130; c.height = 130
+        const lbl = document.createElement('div'); lbl.className = 'name'; lbl.textContent = key
+        sw.appendChild(c); sw.appendChild(lbl)
+        wgl_render_room(room.shelf[0], 130)
+        c.getContext('2d').drawImage(wgl_canvas, 0, 0)
+        sw.addEventListener('click', () => wedit_apply_neighbor(key))
+        pick_room_grid.appendChild(sw)
+    }
+    // ➕ new room — create, seed, claim, and link (see wedit_create_room)
+    {
+        const sw = document.createElement('div')
+        sw.className = 'swatch'
+        const c = document.createElement('canvas'); c.width = 130; c.height = 130
+        const ctx = c.getContext('2d')
+        ctx.fillStyle = '#101820'; ctx.fillRect(0, 0, 130, 130)
+        ctx.strokeStyle = '#345'; ctx.strokeRect(4, 4, 122, 122)
+        ctx.fillStyle = '#5af'; ctx.font = '52px monospace'
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+        ctx.fillText('+', 65, 63)
+        const lbl = document.createElement('div'); lbl.className = 'name'
+        lbl.textContent = 'new room…'
+        sw.appendChild(c); sw.appendChild(lbl)
+        sw.addEventListener('click', wedit_create_room)
+        pick_room_grid.appendChild(sw)
+    }
+}
+
+function wedit_apply_neighbor(key) {
+    const cur = current_room()
+    if (!cur.shelf[0]) return
+    const change = shelf_merge(cur.shelf, { [wedit_pick_dir]: key })
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+    wedit_set_mode('tile')
+}
+
+// ── new room: create, seed, claim, and link in one flow ─────────────────
+// Rooms auto-create server-side on first merge, so "your own place" is:
+// pick a name, seed it (grass fill + a copy of this room's shader lib so
+// the picker/conjure work there), claim it as yours, and link it as the
+// chosen cardinal neighbor — with a back-link so you can walk home.
+const _OPPOSITE_DIR = { north: 'south', south: 'north', east: 'west', west: 'east' }
+function wedit_create_room() {
+    const name = window.prompt('Name for the new room (letters/numbers/dashes):')
+    if (!name) return
+    const key = name.trim().toLowerCase()
+    if (!/^[a-z0-9_-]{1,32}$/.test(key)) {
+        show_toast('room names: letters, numbers, - and _ (max 32)')
+        return
+    }
+    const cur = current_room()
+    const cur_v = cur.shelf[0] || {}
+    const srv = server_get(cur.comm_url)
+    const existing = srv.rooms.get(key)
+    if (existing && existing.shelf[0]) { show_toast('room "' + key + '" already exists'); return }
+    const lib = cur_v.lib ? structuredClone(cur_v.lib) : {}
+    const fill_id = lib.grass ? 'grass'
+        : Object.keys(lib).find(id => (lib[id].kind || 'base') !== 'overlay')
+    const N = cur_v.N || 10
+    const tiles = {}
+    for (let y = 0; y < N; y++)
+        for (let x = 0; x < N; x++)
+            tiles[`${x},${y}`] = fill_id ? { base: { src_id: fill_id } }
+                                         : { base: { color: '#224422' } }
+    // (no `users` key here — the signed-scope check rejects empty user
+    // sets, and user records appear on their own once someone stands here)
+    const init = { N, tiles, lib, comm: cur_v.comm || '/comm' }
+    // back-link so walking in isn't one-way
+    init[_OPPOSITE_DIR[wedit_pick_dir] || 'south'] = current_room_key
+    // claim on creation — this is the "your own place" flow
+    if (me_pubkey && my_privkey) init.owner = me_pubkey
+    const room = room_get(cur.comm_url, key)
+    const change = shelf_merge(room.shelf, init)
+    if (change) srv.merge(key, change)
+    wedit_apply_neighbor(key)
+    show_toast('🏡 "' + key + '" created' + (init.owner ? ' and claimed as yours' : ''))
+}
+
+// ── room panel: claim / access controls (world-edit tile mode) ──────────
+const room_panel = document.getElementById('room_panel')
+
+function room_meta_merge(obj) {
+    const cur = current_room()
+    if (!cur.shelf[0]) return
+    const change = shelf_merge(cur.shelf, obj)
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+}
+
+function wedit_update_room_panel() {
+    const on = wedit_open && wedit_mode === 'tile'
+    room_panel.classList.toggle('show', on)
+    if (!on) return
+    const v = current_room().shelf[0] || {}
+    const owner = v.owner
+    const mine = me_pubkey && owner === me_pubkey
+    const access = v.access || 'open'
+    let html = `<span><b>${esc_html(current_room_key)}</b></span>`
+    if (owner === 'seed') {
+        html += `<span class="dim">commons (seed world) · open to all</span>`
+    } else if (!owner) {
+        html += `<span class="dim">unclaimed</span>`
+        if (my_privkey) html += `<button id="rp_claim">claim this room</button>`
+    } else if (mine) {
+        html += `<span class="dim">yours 🔑</span>` +
+            `<label class="dim">access <select id="rp_access">` +
+            `<option value="open"${access === 'open' ? ' selected' : ''}>open</option>` +
+            `<option value="owner"${access === 'owner' ? ' selected' : ''}>owner-only</option>` +
+            `<option value="capture"${access === 'capture' ? ' selected' : ''}>capture</option>` +
+            `</select></label>`
+        if (access === 'capture') {
+            const secs = typeof v.capture_secs === 'number' ? v.capture_secs : 300
+            html += `<label class="dim">lock <input id="rp_secs" type="number" min="1" step="10"` +
+                ` value="${secs}" style="width:64px"> s</label>` +
+                `<label class="dim"><input id="rp_recap" type="checkbox"` +
+                `${v.recapture !== false ? ' checked' : ''}> re-capture</label>`
+        }
+    } else {
+        const who = v.owner_name ? v.owner_name : String(owner).slice(0, 8)
+        const mode = access === 'capture'
+            ? `capture (${typeof v.capture_secs === 'number' ? v.capture_secs : 300}s locks — take a tile!)`
+            : access
+        html += `<span class="dim">owned by ${esc_html(who)} · ${esc_html(mode)}</span>`
+    }
+    if (room_panel.innerHTML !== html) {
+        room_panel.innerHTML = html
+        const c = document.getElementById('rp_claim')
+        if (c) c.onclick = () => room_meta_merge({ owner: me_pubkey })
+        const a = document.getElementById('rp_access')
+        if (a) a.onchange = () => room_meta_merge({ access: a.value })
+        const s = document.getElementById('rp_secs')
+        if (s) s.onchange = () => room_meta_merge({ capture_secs: Math.max(1, +s.value || 300) })
+        const r = document.getElementById('rp_recap')
+        if (r) r.onchange = () => room_meta_merge({ recapture: r.checked })
+    }
+}
+setInterval(wedit_update_room_panel, 1000)
+
+// Click on the main canvas while in tile-mode: hit-test against the
+// 5-region layout. Center → pick that tile; cardinal → pick that room.
+canvas.addEventListener('click', (ev) => {
+    if (!wedit_open || wedit_mode !== 'tile' || !wedit_layout) return
+    // Translate event coords (CSS px) → device pixels.
+    const rect = canvas.getBoundingClientRect()
+    const sx = (ev.clientX - rect.left) / rect.width  * canvas.width
+    const sy = (ev.clientY - rect.top)  / rect.height * canvas.height
+    const hit_in = (r) => sx >= r.x && sx < r.x + r.w && sy >= r.y && sy < r.y + r.h
+    const c = wedit_layout.center
+    if (hit_in(c)) {
+        const v = current_room().shelf[0]
+        if (!v) return
+        const N = v.N || 10
+        const tx = Math.max(0, Math.min(N - 1, Math.floor((sx - c.x) / (c.w / N))))
+        const ty = Math.max(0, Math.min(N - 1, Math.floor((sy - c.y) / (c.h / N))))
+        wedit_pick_xy = [tx, ty]
+        wedit_set_mode('pick_tile')
+        return
+    }
+    for (const dir of ['north', 'south', 'east', 'west']) {
+        if (hit_in(wedit_layout[dir])) {
+            wedit_pick_dir = dir
+            wedit_set_mode('pick_room')
+            return
+        }
+    }
+})
+
+// While in_game, mouse-down / touch-start anywhere over the game-tile box
+// gets converted to a [0..1] uv and appended to the controller's clicks
+// buffer. The buffer survives across frames so a quick tap (down + up)
+// can't be missed by outbox-throttling; the brain dedups by seq.
+// Map a client (mouse / touch) xy to the game-tile uv ([0..1]²) the
+// brain sees. Returns null if the point is outside the tile box OR if
+// we're not in_game. Same math as the camera, kept in one place so
+// clicks and mouse-move agree on what counts as "inside the box."
+function _game_uv_for_client(client_x, client_y) {
+    if (!in_game.active) return null
+    const rect = canvas.getBoundingClientRect()
+    const cx = (client_x - rect.left) / rect.width  * canvas.width
+    const cy = (client_y - rect.top)  / rect.height * canvas.height
+    const box_lo_x_world = in_game.locked_x - (in_game.box_w - 1) / 2
+    const box_lo_y_world = in_game.locked_y - (in_game.box_h - 1)
+    const sx0 = canvas.width  / 2 + (box_lo_x_world - cam.x) * cam.tile_px
+    const sy0 = canvas.height / 2 + (box_lo_y_world - cam.y) * cam.tile_px
+    const sw  = in_game.box_w * cam.tile_px
+    const sh  = in_game.box_h * cam.tile_px
+    if (cx < sx0 || cx >= sx0 + sw || cy < sy0 || cy >= sy0 + sh) return null
+    return { x: (cx - sx0) / sw, y: (cy - sy0) / sh }
+}
+function record_game_click(client_x, client_y) {
+    const uv = _game_uv_for_client(client_x, client_y)
+    if (!uv) return
+    my_click_seq++
+    my_controller.clicks.push({ x: uv.x, y: uv.y, seq: my_click_seq })
+    if (my_controller.clicks.length > MAX_CLICK_BUFFER) {
+        my_controller.clicks.splice(0, my_controller.clicks.length - MAX_CLICK_BUFFER)
+    }
+}
+
+// Drag tracking: while the mouse / touch is held, "paint" cells under
+// the cursor. Each cell receives exactly one flip per entry; you have
+// to leave and return to flip it again.
+//   _drag_active        true between down and up
+//   _drag_last_cell     "cx,cy" of the last cell we recorded during
+//                       this drag; null between drags.
+let _drag_active = false
+let _drag_last_cell = null
+
+// Convert a game-tile uv to a cell-id string ("cx,cy") using the
+// current in_game tile's state_size grid. Returns null if uv is
+// outside or no state-size game is loaded.
+function _cell_key_for_uv(uv) {
+    if (!uv) return null
+    const N = in_game.state_size
+    if (!N) return null
+    const cx = Math.max(0, Math.min(N - 1, Math.floor(uv.x * N)))
+    const cy = Math.max(0, Math.min(N - 1, Math.floor(uv.y * N)))
+    return cx + ',' + cy
+}
+
+function _drag_record(client_x, client_y) {
+    const uv = _game_uv_for_client(client_x, client_y)
+    if (!uv) return
+    const key = _cell_key_for_uv(uv)
+    if (key && key === _drag_last_cell) return  // still in same cell
+    _drag_last_cell = key
+    // For non-stateful games we still want the click to count exactly
+    // once (so tic-tac-toe / pong click-to-snap work as before). For
+    // stateful games this is the per-cell click during a drag.
+    record_game_click(client_x, client_y)
+}
+
+canvas.addEventListener('mousedown', (ev) => {
+    if (!in_game.active) return
+    _drag_active = true
+    _drag_last_cell = null
+    _drag_record(ev.clientX, ev.clientY)
+})
+canvas.addEventListener('mouseup', () => {
+    _drag_active = false
+    _drag_last_cell = null
+})
+// Touch routing:
+//   - not in a game            → virtual joystick (walk)
+//   - in a game, touch INSIDE the zoomed game box  → game click / drag-paint
+//   - in a game, touch OUTSIDE the box             → joystick (lets a phone
+//     player walk off the tile — there's no Esc key on mobile)
+const JOY_DEAD = 12   // px before any movement registers
+const JOY_FULL = 48   // px of drag for full speed
+function _joy_start(t) {
+    touch_move = { id: t.identifier, ax: t.clientX, ay: t.clientY, dx: 0, dy: 0 }
+}
+function _joy_update(ev) {
+    if (!touch_move) return false
+    let t = null
+    for (const c of ev.touches) if (c.identifier === touch_move.id) t = c
+    if (!t) return false
+    const vx = t.clientX - touch_move.ax
+    const vy = t.clientY - touch_move.ay
+    const len = Math.hypot(vx, vy)
+    if (len < JOY_DEAD) { touch_move.dx = 0; touch_move.dy = 0 }
+    else {
+        const mag = Math.min(1, (len - JOY_DEAD) / (JOY_FULL - JOY_DEAD))
+        touch_move.dx = (vx / len) * mag
+        touch_move.dy = (vy / len) * mag
+    }
+    return true
+}
+function _joy_end(ev) {
+    if (!touch_move) return
+    for (const c of (ev.touches || [])) if (c.identifier === touch_move.id) return
+    touch_move = null // our finger is gone
+}
+canvas.addEventListener('touchstart', (ev) => {
+    if (!ev.touches || !ev.touches.length) return
+    // World editor open: do NOT preventDefault and do NOT joystick — the
+    // editor's tile/cardinal picking runs on 'click', and preventDefault
+    // on touchstart suppresses the browser's synthesized click entirely
+    // (this is why editor taps did nothing on phones).
+    if (wedit_open) return
+    const t = ev.touches[0]
+    if (in_game.active && _game_uv_for_client(t.clientX, t.clientY)) {
+        _drag_active = true
+        _drag_last_cell = null
+        _drag_record(t.clientX, t.clientY)
+    } else if (!touch_move) {
+        _joy_start(t)
+    }
+    ev.preventDefault()
+}, { passive: false })
+canvas.addEventListener('touchend', (ev) => {
+    _drag_active = false
+    _drag_last_cell = null
+    _joy_end(ev)
+})
+canvas.addEventListener('touchcancel', (ev) => {
+    _drag_active = false
+    _drag_last_cell = null
+    _joy_end(ev)
+})
+canvas.addEventListener('touchmove', (ev) => {
+    if (!ev.touches || !ev.touches.length) return
+    const handled_joy = _joy_update(ev)
+    if (_drag_active) {
+        const t = ev.touches[0]
+        _drag_record(t.clientX, t.clientY)
+    }
+    if (handled_joy || _drag_active) ev.preventDefault()
+}, { passive: false })
+
+// Continuous mouse-position tracking for brains that want hover-input
+// (e.g. pong's paddle follow). No buffer — it's a continuous signal.
+// Also drives the drag-to-paint flow when the mouse is held down.
+canvas.addEventListener('mousemove', (ev) => {
+    my_controller.mouse = _game_uv_for_client(ev.clientX, ev.clientY)
+    if (_drag_active) _drag_record(ev.clientX, ev.clientY)
+})
+canvas.addEventListener('mouseleave', () => {
+    my_controller.mouse = null
+    // Treat leaving the canvas as ending the drag (we won't get the
+    // mouseup if the user releases off-canvas).
+    _drag_active = false
+    _drag_last_cell = null
+})
+
+pick_room_clear.addEventListener('click', () => wedit_apply_neighbor(null))
+
+wedit_back.addEventListener('click', () => wedit_set_mode('tile'))
+wedit_close_b.addEventListener('click', () => wedit_set_open(false))
+wedit_toggle.addEventListener('click', () => wedit_set_open(!wedit_open))
+
+addEventListener('keydown', (e) => {
+    if (editor.classList.contains('open')) return
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return
+    if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault()
+        wedit_set_open(!wedit_open)
+    } else if (wedit_open && e.key === 'Escape') {
+        e.preventDefault()
+        if (wedit_mode !== 'tile') wedit_set_mode('tile')
+        else wedit_set_open(false)
+    } else if (in_game.active && e.key === 'Escape') {
+        // Zoom out and become a spectator on this tile. The server brain
+        // ignores spectators for game-start counting and for input. To
+        // rejoin a game, walk off the tile and back on.
+        e.preventDefault()
+        in_game.active = false
+        in_game.lockout_id = in_game.game_id
+        my_controller.ready = 0
+        my_controller.spectating = 1
+    } else if (in_game.active && (e.key === ' ' || e.code === 'Space')) {
+        // Spacebar = press-and-hold "ready" signal. During waiting phase
+        // this readies the player up; during play it's the brain-defined
+        // "commit" / "select" action. Brains see rising/falling edges
+        // (e.repeat is ignored so holding the key doesn't spam).
+        e.preventDefault()
+        if (!e.repeat) my_controller.ready = 1
+    }
+})
+addEventListener('keyup', (e) => {
+    if (e.key === ' ' || e.code === 'Space') my_controller.ready = 0
+})
+
+// Called from the main render loop. In tile mode we already drew into
+// the main canvas (see tick()) — nothing to do here. The other modes
+// don't render shaders per-frame; their swatches were painted at mode
+// entry into 2D canvases.
+function wedit_tick() {}
+
+
+// ---------- main loop --------------------------------------------------------
+
+let last_t = performance.now()
+// id of the door tile we last teleported INTO; cleared when we step off.
+// prevents immediate re-teleport at the destination.
+let last_door_id = null
+// Motion state for our own avatar — published in our user record so other
+// clients can render us correctly, and used locally for our own avatar.
+//   heading:    radians; the direction last moved (persists after stopping).
+//   moving:     bool; whether the player moved this frame.
+//   since:      wall-clock ms when the current moving/stopped state began.
+//   intensity:  scalar [0, 1]; ramps UP while a movement key is pressed,
+//               DECAYS toward 0 otherwise. Lets shaders express motion
+//               smoothly proportional to recent gait, not as a hard flip.
+let my_motion = { heading: 0, moving: false, since: Date.now(), intensity: 0 }
+// Controller: the player's currently-pressed input. Always populated from
+// arrow keys/WASD. While in_game, the player doesn't move — the controller
+// goes to the game brain instead via the user record. The `ready` bit
+// signals the player has "readied up" in a waiting-phase game; the brain
+// transitions to playing when enough readied players are on the tile.
+//
+// `clicks` is a small buffer of recent click/touch events that haven't
+// yet been (durably) sent to the brain. Each entry has { x, y, seq }
+// where x,y are in [0..1] across the game-tile box, and seq increases
+// monotonically. The brain dedups by seq, so a quick tap survives even
+// if it happens between mousedown and the next outbox flush.
+//
+// `dir_presses` is the same idea for arrow keys: each fresh keydown
+// (rising edge) gets a {dx, dy, seq} entry so a very quick tap-and-
+// release is guaranteed to be processed by the brain at least once,
+// even if controller.ax/ay has already returned to 0 by the time the
+// outbox flushes.
+let my_controller = { ax: 0, ay: 0, ready: 0, clicks: [], dir_presses: [],
+                      mouse: null, spectating: 0 }
+let my_click_seq    = 0
+let my_dir_seq      = 0
+// Sized so a fast drag across the grid still keeps every cell that was
+// entered (the consumer only takes 8 per state-update tick, but with
+// the immediate-flip path on Life that's once per frame).
+const MAX_CLICK_BUFFER = 64
+const MAX_DIR_BUFFER   = 8
+// `mouse`: live cursor position in game-tile uv ([0..1]² across the box)
+// while in_game and the cursor is over the box; null otherwise. Updated
+// on mousemove (no buffering — it's a continuous signal). Brains that
+// care about hovering (e.g. pong's paddle follow) read this.
+const MOTION_UP_RATE   = 1.5   // intensity gain per second while pressing
+const MOTION_DOWN_RATE = 1.0   // intensity decay per second otherwise
+const HEADING_RATE     = 7.85  // rad/s — quarter-turn (90°) in ~0.2s
+
+function tick() {
+    const now = performance.now()
+    const dt = Math.min(0.05, (now - last_t) / 1000)
+    last_t = now
+
+    // movement. Arrow keys always move the player UNLESS the game we're
+    // currently in has lock_movement_in_play set AND its phase is
+    // 'playing'. (Then arrow keys feed only the game's controller and
+    // the avatar stays put.) Walking off the game tile during any
+    // other phase auto-exits in_game (see in-game detection block).
+    const [raw_dx, raw_dy] = input_dir()
+    my_controller.ax = raw_dx
+    my_controller.ay = raw_dy
+    let movement_locked = false
+    if (in_game.active && in_game.lock_movement_in_play) {
+        // Find the latest brain decisions for our game tile.
+        const cur_v = current_room().shelf[0]
+        if (cur_v && cur_v.users) {
+            // game_id is "<room>:<x>,<y>|<slot>"; the game-user key is
+            // "game:<room>:<x>,<y>|<slot>".
+            const gu = cur_v.users['game:' + in_game.game_id]
+            const phase = gu && gu.game && gu.game.decisions && gu.game.decisions.phase
+            if (phase === 'playing') movement_locked = true
+        }
+    }
+    const dx = movement_locked ? 0 : raw_dx
+    const dy = movement_locked ? 0 : raw_dy
+    const speed = 4.0 // tiles / second
+
+    // ── collision: move-then-correct ──
+    // Player's body is a circle of radius PLAYER_R tiles.
+    // Each tile has zero or more "obstacles":
+    //   - if its base is unwalkable (water, stone, lava, starfield): the
+    //     tile's full 1×1 square is solid.
+    //   - if the tile has a tree (tall overlay on grass): a small
+    //     circular hitbox at the tile center (the trunk's footprint).
+    //
+    // After applying the intended movement, we scan a 3×3 grid of tiles
+    // around the player and push the circle out of any obstacle it
+    // overlaps. The push is along the obstacle's normal, which gives
+    // automatic "sliding" along edges and corners (the player slides
+    // around tree trunks, slips around the corner of a wall, etc.).
+    const PLAYER_R = 0.3 // collision radius in tile units
+
+    // Resolve tile data at world tile-coords (px, py), crossing room
+    // boundaries as needed. Returns the resolved tile (with metadata
+    // like .walkable, .obstacle_radius) plus the resolution context, or
+    // null if there's no tile (e.g. off-world).
+    const resolved_at = (px, py) => {
+        const cur = current_room()
+        const v = cur.shelf[0]
+        if (!v) return null
+        const N = v.N || 10
+        let target_room = cur, tx = px, ty = py
+        if (tx < 0)       { const nb = neighbor(cur, 'west');  if (!nb) return null; target_room = nb; tx += N }
+        else if (tx >= N) { const nb = neighbor(cur, 'east');  if (!nb) return null; target_room = nb; tx -= N }
+        if (ty < 0)       { const nb = neighbor(target_room, 'north'); if (!nb) return null; target_room = nb; ty += N }
+        else if (ty >= N) { const nb = neighbor(target_room, 'south'); if (!nb) return null; target_room = nb; ty -= N }
+        const v2 = target_room.shelf[0]
+        if (!v2 || !v2.tiles) return null
+        const t = v2.tiles[`${Math.floor(tx)},${Math.floor(ty)}`]
+        if (!t) return null
+        return resolve_tile(t, v2)
+    }
+
+    // Apply intended movement first.
+    const old_x = player.x, old_y = player.y
+    player.x += dx * speed * dt
+    player.y += dy * speed * dt
+
+    // Resolve collisions: push the circle out of nearby obstacles.
+    // Two passes are enough for two-obstacle corner cases; iterate just
+    // in case a push into a third obstacle happens.
+    for (let pass = 0; pass < 3; pass++) {
+        const px = player.x, py = player.y
+        let pushed = false
+        // Scan a 3×3 grid of tiles around the player's center. With
+        // PLAYER_R = 0.3 this is generous enough to catch any tile the
+        // body overlaps, even straddling a tile edge.
+        const ix = Math.floor(px), iy = Math.floor(py)
+        for (let oy = -1; oy <= 1; oy++) {
+            for (let ox = -1; ox <= 1; ox++) {
+                const tx = ix + ox, ty = iy + oy
+                const rt = resolved_at(tx, ty)
+                if (!rt) continue
+                // Solid base — square obstacle covering the tile.
+                if (rt.walkable === false) {
+                    const qx = Math.max(tx, Math.min(tx + 1, px))
+                    const qy = Math.max(ty, Math.min(ty + 1, py))
+                    const ddx = px - qx, ddy = py - qy
+                    const d2 = ddx*ddx + ddy*ddy
+                    const r = PLAYER_R
+                    if (d2 < r*r) {
+                        if (d2 < 1e-12) {
+                            player.y = ty - r
+                        } else {
+                            const d = Math.sqrt(d2)
+                            const push = (r - d) / d
+                            player.x += ddx * push
+                            player.y += ddy * push
+                        }
+                        pushed = true
+                    }
+                }
+                // Overlay obstacle (e.g. tree trunk) — circular hitbox at
+                // tile center. Independent of base walkability.
+                if (rt.obstacle_radius && rt.obstacle_radius > 0) {
+                    const cxo = tx + 0.5, cyo = ty + 0.5
+                    const ddx = px - cxo, ddy = py - cyo
+                    const d2 = ddx*ddx + ddy*ddy
+                    const rr = PLAYER_R + rt.obstacle_radius
+                    if (d2 < rr*rr) {
+                        if (d2 < 1e-12) {
+                            player.x = cxo + rr
+                        } else {
+                            const d = Math.sqrt(d2)
+                            const push = (rr - d) / d
+                            player.x += ddx * push
+                            player.y += ddy * push
+                        }
+                        pushed = true
+                    }
+                }
+            }
+        }
+        if (!pushed) break
+    }
+
+    // ── motion tracking (for the avatar shader) ──
+    // Track input intent (a key is being pressed) plus actual movement.
+    // Heading SLERPs smoothly toward the input direction at a fixed
+    // angular rate so changes (e.g. up → up-right) don't snap.
+    {
+        const inputting = (dx !== 0 || dy !== 0)
+        const move_dx = player.x - old_x
+        const move_dy = player.y - old_y
+        const moving_now = (move_dx*move_dx + move_dy*move_dy) > 1e-10
+        // Rotate heading toward the input direction at HEADING_RATE rad/s.
+        if (inputting) {
+            const m = Math.hypot(dx, dy)
+            const target = Math.atan2(dy / m, dx / m)
+            // shortest angular delta in [-π, π]
+            let delta = target - my_motion.heading
+            while (delta >  Math.PI) delta -= 2 * Math.PI
+            while (delta < -Math.PI) delta += 2 * Math.PI
+            const max_step = HEADING_RATE * dt
+            if (Math.abs(delta) <= max_step) my_motion.heading = target
+            else my_motion.heading += Math.sign(delta) * max_step
+            // wrap into [-π, π] to keep the float bounded
+            if (my_motion.heading >  Math.PI) my_motion.heading -= 2 * Math.PI
+            if (my_motion.heading < -Math.PI) my_motion.heading += 2 * Math.PI
+        }
+        if (moving_now !== my_motion.moving) {
+            my_motion.moving = moving_now
+            my_motion.since = Date.now()
+        }
+        // intensity: ramp up while inputting, decay otherwise.
+        const target_dir = inputting ? +1 : -1
+        const rate = inputting ? MOTION_UP_RATE : MOTION_DOWN_RATE
+        my_motion.intensity = Math.max(0, Math.min(1,
+            my_motion.intensity + target_dir * rate * dt))
+    }
+
+    // crossing room borders: hand off to neighbor and translate position
+    const cur = current_room()
+    const N = (cur.shelf[0] && cur.shelf[0].N) || 10
+    const switch_to = (nb) => {
+        current_comm_url = nb.comm_url
+        current_room_key = nb.key
+    }
+
+    if (cur.shelf[0]) {
+        // When player wraps a room border, translate the camera (and
+        // any in-progress transition's anchor points) by the same delta
+        // so the mid-ease cam doesn't lag a full room behind.
+        const _shift_cam = (dx, dy) => {
+            cam.x += dx; cam.y += dy
+            if (cam.transition) {
+                cam.transition.start_x  += dx
+                cam.transition.start_y  += dy
+                cam.transition.target_x += dx
+                cam.transition.target_y += dy
+            }
+        }
+        if (player.x < 0 && cur.shelf[0].west) {
+            const nb = neighbor(cur, 'west')
+            if (nb) { switch_to(nb); player.x += N; _shift_cam( N, 0) }
+        } else if (player.x >= N && cur.shelf[0].east) {
+            const nb = neighbor(cur, 'east')
+            if (nb) { switch_to(nb); player.x -= N; _shift_cam(-N, 0) }
+        }
+        if (player.y < 0 && cur.shelf[0].north) {
+            const nb = neighbor(cur, 'north')
+            if (nb) { switch_to(nb); player.y += N; _shift_cam(0,  N) }
+        } else if (player.y >= N && cur.shelf[0].south) {
+            const nb = neighbor(cur, 'south')
+            if (nb) { switch_to(nb); player.y -= N; _shift_cam(0, -N) }
+        }
+        // clamp at walls (no neighbor)
+        player.x = Math.max(0, Math.min(N - 0.0001, player.x))
+        player.y = Math.max(0, Math.min(N - 0.0001, player.y))
+    }
+
+    // ── door teleport ──
+    // If the tile under the player has a `door` field on its base
+    // game-object, snap the player to the destination. To prevent immediate
+    // re-teleport from the destination's door (which would loop), we
+    // suppress further teleport while the player remains on the destination
+    // door tile, releasing only after they step off.
+    {
+        const cur_v = current_room().shelf[0]
+        if (cur_v && cur_v.tiles) {
+            const tx = Math.floor(player.x), ty = Math.floor(player.y)
+            const tile = cur_v.tiles[`${tx},${ty}`]
+            const rt = resolve_tile(tile, cur_v)
+            const here_id = current_room_key + ':' + tx + ',' + ty
+            if (here_id !== last_door_id) {
+                last_door_id = null
+                if (rt.door && rt.door.room) {
+                    current_room_key = rt.door.room
+                    if (typeof rt.door.x === 'number') player.x = rt.door.x + 0.5
+                    if (typeof rt.door.y === 'number') player.y = rt.door.y + 0.5
+                    // Snap camera to destination — easing across a teleport
+                    // would slide the view through an unrelated room.
+                    cam.x = player.x; cam.y = player.y
+                    cam.transition = null
+                    // mark the destination so we don't immediately
+                    // re-teleport on landing
+                    last_door_id = current_room_key + ':' +
+                        Math.floor(player.x) + ',' + Math.floor(player.y)
+                    // also subscribe to the destination room (room_get
+                    // will handle this if it's not already subscribed)
+                    room_get(current_comm_url, current_room_key)
+                }
+            }
+        }
+    }
+
+    // ── game-tile zoom: if standing on a stateful game-object's tile,
+    //    zoom the camera so its box fills ~90% of min(screen). The
+    //    player walks normally; their avatar is hidden in_game. ESC
+    //    exits; re-entry needs a step-off-then-back.
+    {
+        const cur_v = current_room().shelf[0]
+        if (cur_v && cur_v.tiles) {
+            const tx = Math.floor(player.x), ty = Math.floor(player.y)
+            const t = cur_v.tiles[`${tx},${ty}`]
+            const rt = resolve_tile(t, cur_v)
+            // Pick the slot that's a game. A game-object is identified
+            // by EITHER a state_size (texture-driven sim) OR a brain
+            // (server-driven sim). Overlay takes priority over base when
+            // both slots have a game (rare).
+            const is_game = (f) =>
+                f && f.kind === 'shader' && (f.state_size || f.brain)
+            let game_slot = null, game_box = [1, 1], game_state_size = 0
+            let game_lock_movement = false
+            if (is_game(rt.overlay)) {
+                game_slot = 'overlay'; game_box = rt.overlay_box || [1, 1]
+                game_state_size = rt.overlay.state_size || 0
+                game_lock_movement = !!rt.overlay.lock_movement_in_play
+            } else if (is_game(rt.base)) {
+                game_slot = 'base'; game_box = rt.base.box || [1, 1]
+                game_state_size = rt.base.state_size || 0
+                game_lock_movement = !!rt.base.lock_movement_in_play
+            }
+            const game_id = game_slot
+                ? current_room_key + ':' + tx + ',' + ty + '|' + game_slot
+                : null
+            // Lockout: after ESC we hold the id of the tile we exited;
+            // can't re-enter until we step off it. Stepping off also
+            // clears the spectator flag so we'll join the next game.
+            if (in_game.lockout_id && game_id !== in_game.lockout_id) {
+                in_game.lockout_id = null
+                my_controller.spectating = 0
+            }
+            if (game_id && game_id !== in_game.lockout_id && !in_game.active) {
+                // entering
+                in_game.active = true
+                in_game.locked_room_key = current_room_key
+                in_game.locked_x = tx
+                in_game.locked_y = ty
+                in_game.box_w = game_box[0]
+                in_game.box_h = game_box[1]
+                in_game.state_size = game_state_size
+                in_game.game_id = game_id
+                in_game.lock_movement_in_play = game_lock_movement
+                my_controller.spectating = 0
+            } else if (in_game.active) {
+                // Auto-exit if the player walks off (or the tile changes).
+                if (!game_id || game_id !== in_game.game_id) {
+                    in_game.active = false
+                    my_controller.spectating = 0
+                }
+            }
+        }
+    }
+
+    // ── compute camera target and ease cam toward it ──
+    {
+        const dpr = canvas.width / Math.max(1, parseFloat(canvas.style.width) || canvas.width)
+        let target_x, target_y, target_tile_px
+        if (in_game.active) {
+            // Center on the box: overlay boxes anchor at the bottom-middle
+            // tile, so the box covers [x - (bw-1)/2 .. x + (bw+1)/2) in x
+            // and [y - (bh-1) .. y + 1) in y.
+            const bw = in_game.box_w, bh = in_game.box_h
+            target_x = in_game.locked_x + 0.5
+            target_y = in_game.locked_y + 0.5 - (bh - 1) * 0.5
+            // We want the box's longer side to fill ~90% of min(screen).
+            const screen_min = Math.min(canvas.width, canvas.height)
+            const longest = Math.max(bw, bh)
+            target_tile_px = (screen_min * 0.90) / longest
+        } else {
+            target_x = player.x
+            target_y = player.y
+            target_tile_px = clamp_tile_px(zoom_tile_css * dpr)
+            // Track the user's chosen zoom in CSS units (only when not
+            // zoomed into a game).
+            zoom_tile_css = target_tile_px / dpr
+        }
+        // Initialize cam on first frame so we don't ease from (0,0,48).
+        if (!cam.initialized) {
+            cam.x = target_x; cam.y = target_y; cam.tile_px = target_tile_px
+            cam.initialized = true
+            cam.transition = null
+        }
+        // Has the in_game-ness flipped? If so, start a fresh transition
+        // anchored on the new target. Free-roam tracking and continuous
+        // adjustments (e.g. wheel zoom while roaming) bypass this and
+        // snap directly.
+        const want_transitioning = (cam._last_active !== in_game.active)
+        if (want_transitioning && CAM_ANIMATE) {
+            cam.transition = {
+                t: 0,
+                start_x:  cam.x,
+                start_y:  cam.y,
+                start_px: cam.tile_px,
+                target_x, target_y, target_tile_px,
+            }
+        }
+        cam._last_active = in_game.active
+
+        if (cam.transition) {
+            const tr = cam.transition
+            tr.t = Math.min(1, tr.t + dt / CAM_TRANSITION_SECS)
+            // Use the LIVE target rather than the snapshot for x/y/tile_px,
+            // so a moving player (free-roaming exit) doesn't lag behind.
+            // But linearly interpolate the tile_px between the snapshot
+            // start and the live target.
+            const t = tr.t
+            const new_tile_px = (1 - t) * tr.start_px + t * target_tile_px
+            // Pick cam.x so that target_x's on-screen offset is exactly
+            // (1 - t) * its initial offset. Same for y. This makes the
+            // game's center of mass move on a straight line toward the
+            // canvas center even as the zoom changes.
+            const start_offset_x_px = (target_x - tr.start_x) * tr.start_px
+            const start_offset_y_px = (target_y - tr.start_y) * tr.start_px
+            const cur_offset_x_px   = (1 - t) * start_offset_x_px
+            const cur_offset_y_px   = (1 - t) * start_offset_y_px
+            cam.tile_px = new_tile_px
+            cam.x = target_x - cur_offset_x_px / new_tile_px
+            cam.y = target_y - cur_offset_y_px / new_tile_px
+            if (tr.t >= 1) cam.transition = null
+        } else {
+            // Free tracking — no transition active.
+            cam.x = target_x
+            cam.y = target_y
+            cam.tile_px = target_tile_px
+        }
+    }
+
+    // resolve all 12 surrounding rooms for the shader
+    const cur2 = current_room()
+    const n = neighbor(cur2, 'north')
+    const e = neighbor(cur2, 'east')
+    const s = neighbor(cur2, 'south')
+    const w = neighbor(cur2, 'west')
+    // diagonals via two paths each (these may differ — that's the whole point)
+    const ne_via_n = n ? neighbor(n, 'east')  : null
+    const ne_via_e = e ? neighbor(e, 'north') : null
+    const nw_via_n = n ? neighbor(n, 'west')  : null
+    const nw_via_w = w ? neighbor(w, 'north') : null
+    const se_via_s = s ? neighbor(s, 'east')  : null
+    const se_via_e = e ? neighbor(e, 'south') : null
+    const sw_via_s = s ? neighbor(s, 'west')  : null
+    const sw_via_w = w ? neighbor(w, 'south') : null
+
+    // Each visible "slot" is a (room, world_offset) pair. The offset puts
+    // each room into a shared world-tile coordinate system so noise
+    // patterns flow continuously across cardinal boundaries. Server-side
+    // BFS assigns world_offset; client falls back to a player-relative
+    // layout if a room lacks one.
+    const default_offsets = [
+        [0, 0], [0, -N], [N, 0], [0, N], [-N, 0],
+        [N, -N], [N, -N], [-N, -N], [-N, -N],
+        [N, N], [N, N], [-N, N], [-N, N],
+    ]
+    const cur_off = (() => {
+        const v = cur2.shelf[0]
+        if (v && v.world_offset) return v.world_offset
+        return [0, 0]
+    })()
+    const visible_slots = []
+    const slots_raw = [cur2, n, e, s, w, ne_via_n, ne_via_e, nw_via_n, nw_via_w,
+                      se_via_s, se_via_e, sw_via_s, sw_via_w]
+    // Per-slot info: which corner-region is it (for seam clipping), and
+    // which side of the seam this slot occupies (cross-product sign).
+    //   cur (0):     no seam
+    //   n,e,s,w (1-4): no seam (cardinal, fully owns its area)
+    //   5: ne_via_n  corner=(N, 0), side=+1 in tile-y-down convention
+    //   6: ne_via_e  corner=(N, 0), side=-1
+    //   7: nw_via_n  corner=(0, 0), side=-1
+    //   8: nw_via_w  corner=(0, 0), side=+1
+    //   9: se_via_s  corner=(N, N), side=-1
+    //  10: se_via_e  corner=(N, N), side=+1
+    //  11: sw_via_s  corner=(0, N), side=+1
+    //  12: sw_via_w  corner=(0, N), side=-1
+    // Seam-clip rule: tiles get seam-clipped iff both relevant cardinals
+    // exist AND the two via-results differ (null is distinct from any
+    // real room — so a real room paired with a null via stays clipped to
+    // its own half, leaving the other half visible as frame).
+    const seam_when = (card1, card2, a, b, corner, side) =>
+        (card1 && card2 && a !== b) ? { corner, side } : null
+    const seam_data = [
+        null, null, null, null, null,
+        // NE corner: cardinals n & e
+        seam_when(n, e, ne_via_n, ne_via_e, [N, 0], +1), // ne_via_n
+        seam_when(n, e, ne_via_e, ne_via_n, [N, 0], -1), // ne_via_e
+        // NW corner: cardinals n & w
+        seam_when(n, w, nw_via_n, nw_via_w, [0, 0], -1), // nw_via_n
+        seam_when(n, w, nw_via_w, nw_via_n, [0, 0], +1), // nw_via_w
+        // SE corner: cardinals s & e
+        seam_when(s, e, se_via_s, se_via_e, [N, N], -1), // se_via_s
+        seam_when(s, e, se_via_e, se_via_s, [N, N], +1), // se_via_e
+        // SW corner: cardinals s & w
+        seam_when(s, w, sw_via_s, sw_via_w, [0, N], +1), // sw_via_s
+        seam_when(s, w, sw_via_w, sw_via_s, [0, N], -1), // sw_via_w
+    ]
+    for (let i = 0; i < 13; i++) {
+        const r = slots_raw[i]
+        if (!r) continue
+        // World offset of THIS slot, derived from current room's offset
+        // plus the slot's local layout displacement. The slot's room may
+        // also carry its own world_offset from BFS — in that case we use
+        // it directly so it stays globally consistent regardless of which
+        // room is currently "current".
+        const v = r.shelf[0]
+        let world_off
+        if (v && v.world_offset) {
+            world_off = v.world_offset
+        } else {
+            world_off = [cur_off[0] + default_offsets[i][0],
+                         cur_off[1] + default_offsets[i][1]]
+        }
+        // Player-relative offset: where (in player-relative tile coords)
+        // does this slot's tile (0,0) sit. Used for screen-space placement.
+        const screen_off = default_offsets[i]
+        visible_slots.push({ slot: i, room: r, world_off, screen_off, seam: seam_data[i] })
+    }
+
+    // Render-side tile size in device pixels comes from the camera (which
+    // tick() eased toward either the player's free-roam zoom or a fixed
+    // game-tile zoom, just above).
+    const tile_px = cam.tile_px
+
+    // u_time is shared across clients: derive from wall clock (Date.now)
+    // so the same animated pattern is at the same phase everywhere.
+    // Wrap modulo a smallish period so the value stays small enough for
+    // shader float precision (large t inside fbm/sin loses fidelity).
+    // Animations are slow enough that a 600s wrap is invisible.
+    const time_secs = (Date.now() % 3_600_000) / 1000
+
+    // ── render passes ─────────────────────────────────────────────────
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    gl.disable(gl.BLEND)
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad_buf)
+    gl.clearColor(0, 0, 0, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+
+    if (wedit_open && wedit_mode === 'tile') {
+        // Editor takes over the main canvas in tile mode.
+        wedit_render_main()
+        // Clear the 2D overlay (player dot), then draw "+" placeholders on
+        // the empty cardinal slots so it's obvious where to tap to add a
+        // room (previously: pure black, invisible click targets).
+        octx.clearRect(0, 0, overlay.width, overlay.height)
+        wedit_draw_empty_neighbor_hints()
+    } else {
+        // 1) frame: dark backdrop + glowing border around the visible window
+        draw_frame_pass(tile_px, N)
+
+        // 2) world: tile bases, then sorted overlays + avatars (depth ordered
+        //    by their bottom-edge y, so trees and avatars properly occlude
+        //    one another row by row).
+        draw_tile_pass(visible_slots, tile_px, time_secs, N)
+
+        // 3) overlay: name labels and the local-player dot if no shader avatar.
+        draw_overlay(tile_px)
+    }
+
+    // throttle: write our position to the room's `users` map ~5x/sec
+    maybe_post_self(now)
+
+    if (typeof wedit_tick === 'function') wedit_tick()
+
+    // fps: rolling EMA over the per-frame dt. Update the displayed text
+    // ~3×/sec so it doesn't flicker.
+    fps_ema = 0.92 * fps_ema + 0.08 * (dt > 0 ? 1 / dt : fps_ema)
+    if (now - fps_last_update > 333) {
+        fps_last_update = now
+        fps_text = fps_ema.toFixed(0) + ' fps'
+    }
+
+    // hud
+    const v = cur2.shelf[0]
+    document.getElementById('hud').textContent =
+        `${fps_text}  ` +
+        `room: ${current_room_key}  ` +
+        `pos: ${player.x.toFixed(2)}, ${player.y.toFixed(2)}  ` +
+        `you: ${me_pubkey ? me_pubkey.slice(0, 8) : '…'}${my_privkey ? ' 🔑' : ''}` +
+        (v && v.users ? `  others: ${Object.entries(v.users).filter(([k, u2]) =>
+            k !== me_pubkey && u2 && u2.pos && u2.pos.t && (Date.now() - u2.pos.t < 8000)
+        ).length}` : '')
+
+    requestAnimationFrame(tick)
+}
+let fps_ema = 60, fps_last_update = 0, fps_text = '— fps'
+
+// Adaptive post rate: fast (~30ms) posts are allowed ONLY when something
+// actually changed since the last publish — position, controller state,
+// or the still-decaying motion intensity (so other tabs see a smooth path
+// and a smooth lean settle). When nothing has changed, drop to a slow
+// heartbeat whose only job is keeping pos.t fresh (staleness/GC use it).
+// Always force-post when motion state flips so the moment of starting /
+// stopping is visible without lag.
+let last_post = 0
+let last_published_moving = null
+let last_published_pos = { x: null, y: null }
+let last_published_intensity = -1
+let last_published_controller = { ax: 0, ay: 0, ready: 0, last_click_seq: 0,
+                                  last_dir_seq: 0, mouse_x: null, mouse_y: null }
+const POST_INTERVAL_MOVING = 30   // ms
+const POST_INTERVAL_IDLE   = 3000 // ms
+function maybe_post_self(now) {
+    if (!me_pubkey) return // identity still initializing (async, ~instant)
+    const state_flipped = (last_published_moving !== my_motion.moving)
+    const pos_changed = (player.x !== last_published_pos.x ||
+                         player.y !== last_published_pos.y)
+    const intensity_changed = (my_motion.intensity !== last_published_intensity)
+    const newest_seq = my_controller.clicks.length
+        ? my_controller.clicks[my_controller.clicks.length - 1].seq : 0
+    const newest_dir = my_controller.dir_presses.length
+        ? my_controller.dir_presses[my_controller.dir_presses.length - 1].seq : 0
+    const mouse = my_controller.mouse
+    const m_x = mouse ? mouse.x : null, m_y = mouse ? mouse.y : null
+    const mouse_changed = (m_x !== last_published_controller.mouse_x ||
+                           m_y !== last_published_controller.mouse_y)
+    const ctrl_changed  = (my_controller.ax !== last_published_controller.ax ||
+                           my_controller.ay !== last_published_controller.ay ||
+                           my_controller.ready !== last_published_controller.ready ||
+                           my_controller.spectating !== last_published_controller.spectating ||
+                           newest_seq !== last_published_controller.last_click_seq ||
+                           newest_dir !== last_published_controller.last_dir_seq ||
+                           mouse_changed)
+    // Anything real to report? Fast interval. Nothing new? Heartbeat only.
+    const changed = ctrl_changed || pos_changed || intensity_changed
+    const interval = changed ? POST_INTERVAL_MOVING : POST_INTERVAL_IDLE
+    if (!state_flipped && now - last_post < interval) return
+    // Nothing counts as published until we actually merge below — if the
+    // room shelf hasn't arrived yet, leave the last_published_* bookkeeping
+    // untouched so the first real post fires as soon as the shelf lands.
+    const cur = current_room()
+    if (!cur.shelf[0]) return
+    last_post = now
+    last_published_moving = my_motion.moving
+    last_published_pos = { x: player.x, y: player.y }
+    last_published_intensity = my_motion.intensity
+    last_published_controller = { ax: my_controller.ax, ay: my_controller.ay,
+                                  ready: my_controller.ready,
+                                  spectating: my_controller.spectating,
+                                  last_click_seq: newest_seq,
+                                  last_dir_seq: newest_dir,
+                                  mouse_x: m_x, mouse_y: m_y }
+    // Optimistic local merge — the change is then sent to the server via the
+    // multiplexed comm channel. shelf_merge is a CRDT, so message dropping
+    // or reorder is tolerated. We always include our current `render` so
+    // walking into a new room carries our avatar with us; the per-leaf
+    // version dedup makes this cheap (no change emitted if unchanged).
+    const my_record = {
+        pos: { x: player.x, y: player.y, t: Date.now() },
+        render: my_avatar_frag ? { type: 'shader', frag: my_avatar_frag } : null,
+        motion: {
+            heading:   my_motion.heading,
+            moving:    my_motion.moving ? 1 : 0,
+            since:     my_motion.since,
+            intensity: my_motion.intensity,
+        },
+        controller: in_game.active
+            ? { ax: my_controller.ax, ay: my_controller.ay,
+                ready: my_controller.ready,
+                // Always include the click + dir-press buffers (small) —
+                // brain dedups by seq, so re-sends are harmless.
+                clicks:      my_controller.clicks.slice(),
+                dir_presses: my_controller.dir_presses.slice(),
+                // Live cursor position (game-tile uv) or null.
+                mouse:       my_controller.mouse,
+                spectating:  my_controller.spectating }
+            : { ax: 0, ay: 0, ready: 0, clicks: [], dir_presses: [],
+                mouse: null, spectating: my_controller.spectating },
+    }
+    const change = shelf_merge(cur.shelf, {
+        users: { [me_pubkey]: my_record }
+    })
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+}
+
+// Background-tab heartbeat. Browsers suspend requestAnimationFrame in
+// hidden tabs, which would silence maybe_post_self entirely — the hidden
+// player's record then goes stale (invisible to others after 8s, GC'd by
+// the server at 30s), so two tabs in one window could never see each
+// other. Intervals still fire (throttled to ~1/sec) in hidden tabs, so
+// this keeps presence alive: the hidden player just stands still until
+// refocused. In the foreground it's harmless — the same gates apply.
+setInterval(() => maybe_post_self(performance.now()), 1000)
+
+// ---------- overlay (player + other users) -----------------------------------
+
+const overlay = document.createElement('canvas')
+overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;'
+document.body.appendChild(overlay)
+function resize_overlay() {
+    overlay.width = canvas.width; overlay.height = canvas.height
+    overlay.style.width = canvas.style.width; overlay.style.height = canvas.style.height
+}
+resize_overlay()
+addEventListener('resize', resize_overlay)
+const octx = overlay.getContext('2d')
+
+function draw_overlay(tile_px) {
+    octx.clearRect(0, 0, overlay.width, overlay.height)
+    const cx = overlay.width / 2, cy = overlay.height / 2
+    // others — draw users from the current room + all surrounding rooms,
+    // each translated by that room's top-left offset in current-room coords.
+    // Each user dot is clipped to its room's visible region in screen space;
+    // for the 4 corner regions the boundary includes the diagonal seam.
+    const cur = current_room()
+    const N_t = (cur.shelf[0] && cur.shelf[0].N) || 10
+    const n  = neighbor(cur, 'north')
+    const e  = neighbor(cur, 'east')
+    const s  = neighbor(cur, 'south')
+    const w  = neighbor(cur, 'west')
+
+    // Convert a tile-space point (in current-room coords) to screen px.
+    const tx = (t) => cx + (t[0] - cam.x) * tile_px
+    const ty = (t) => cy + (t[1] - cam.y) * tile_px
+
+    // Each visible region: { room, off_x, off_y, poly: [[tx,ty]...] in
+    // current-room tile coords }. Cardinal regions are rectangles; corner
+    // regions are triangles bounded by the room edges and the seam (player
+    // → outer corner of current room).
+    // Cardinal/current regions don't clip — dots spill freely across cardinal
+    // boundaries. The 4 corner regions clip ONLY at the diagonal seam (so a
+    // dot in ne_via_n can spill into `north`, but not across the seam into
+    // ne_via_e). For each corner region we store a seam line + a side sign;
+    // the clip is the half-plane on that side of the line.
+    // (Seam still goes from PLAYER position, not cam — the seam is
+    // geometric world topology, not a camera artifact.)
+    const px = player.x, py = player.y
+    const visible = []
+    visible.push({ room: cur, off_x: 0, off_y: 0 })
+    if (n) visible.push({ room: n, off_x: 0,    off_y: -N_t })
+    if (e) visible.push({ room: e, off_x: N_t,  off_y: 0    })
+    if (s) visible.push({ room: s, off_x: 0,    off_y: N_t  })
+    if (w) visible.push({ room: w, off_x: -N_t, off_y: 0    })
+
+    // Corner regions: store the seam ray (player → outer corner) and which
+    // side of it this region occupies. The shader uses
+    //   c = d.x * corner.y - d.y * corner.x   (in player-relative coords)
+    // and picks rooms by sign:
+    //   NE: c>0 → ne_via_n, c<0 → ne_via_e
+    //   NW: c>0 → nw_via_w, c<0 → nw_via_n
+    //   SE: c>0 → se_via_e, c<0 → se_via_s
+    //   SW: c>0 → sw_via_s, c<0 → sw_via_w
+    // Seam iff both relevant cardinals exist AND the two via-results
+    // differ (null distinct from any real room).
+    function add_corner(card1, card2, corner_xy, room_pos, room_neg, off_x, off_y) {
+        if (card1 && card2 && room_pos !== room_neg) {
+            if (room_pos) visible.push({ room: room_pos, off_x, off_y, seam: corner_xy, side: +1 })
+            if (room_neg) visible.push({ room: room_neg, off_x, off_y, seam: corner_xy, side: -1 })
+        } else {
+            const r = room_pos || room_neg
+            if (r) visible.push({ room: r, off_x, off_y, seam: null, side: 0 })
+        }
+    }
+    add_corner(n, e, [N_t, 0],  n && neighbor(n, 'east'),  e && neighbor(e, 'north'),  N_t, -N_t) // NE
+    add_corner(w, n, [0, 0],    w && neighbor(w, 'north'), n && neighbor(n, 'west'),  -N_t, -N_t) // NW
+    add_corner(e, s, [N_t, N_t], e && neighbor(e, 'south'), s && neighbor(s, 'east'),  N_t,  N_t) // SE
+    add_corner(s, w, [0, N_t],  s && neighbor(s, 'west'),  w && neighbor(w, 'south'), -N_t,  N_t) // SW
+
+    // Globalize users: a given pubkey may appear in multiple rooms (because
+    // they recently crossed a boundary and their old room hasn't GC'd them
+    // yet). We pick the latest report per pubkey across ALL subscribed
+    // rooms, so each user is drawn exactly once at their authoritative
+    // position.
+    const global_users = new Map() // pubkey -> { pos, region }
+    const now_ms = Date.now()
+    // Walk every room we know about (every subscribed room across all
+    // servers), not just visible ones — even unseen rooms inform us about
+    // a user's latest known room.
+    for (const srv of servers.values()) {
+        for (const r of srv.rooms.values()) {
+            const v = r.shelf[0]
+            if (!v || !v.users) continue
+            for (const [k, u2] of Object.entries(v.users)) {
+                if (!u2 || !u2.pos) continue
+                if (!u2.pos.t || now_ms - u2.pos.t > 8000) continue
+                if (typeof u2.pos.x !== 'number' || typeof u2.pos.y !== 'number') continue
+                const prev = global_users.get(k)
+                if (!prev || u2.pos.t > prev.pos.t) {
+                    global_users.set(k, { pos: u2.pos, room: r, render: u2.render })
+                }
+            }
+        }
+    }
+
+    // Map room -> region (for fast clip-region lookup). If a user lives in a
+    // room whose region isn't visible from here, skip them.
+    const region_for = new Map()
+    for (const reg of visible) {
+        // a room may have multiple regions (a corner room appears as a
+        // single triangle here — but in principle could be more); take the
+        // first.
+        if (!region_for.has(reg.room)) region_for.set(reg.room, reg)
+    }
+
+    for (const [k, gu] of global_users) {
+        if (k === me_pubkey) continue
+        if (in_game.active) continue        // hide all dots when in a game
+        if (k.startsWith('game:')) continue // skip server game-user records
+        const reg = region_for.get(gu.room)
+        if (!reg) continue
+        octx.save()
+        if (reg.seam) {
+            // Half-plane clip: keep the side where
+            //   reg.side * cross(p - player_screen, corner_screen - player_screen) >= 0.
+            // Build a long fat polygon hugging the seam line on the chosen
+            // side. The seam endpoints are extended along the line by BIG so
+            // it covers the whole canvas.
+            const ax = tx([px, py]), ay = ty([px, py])
+            const bx = tx(reg.seam),  by = ty(reg.seam)
+            const dx = bx - ax, dy = by - ay
+            const len = Math.hypot(dx, dy) || 1
+            const ux = dx / len, uy = dy / len           // along seam
+            // Perpendicular toward the cross>0 side: (dy, -dx) normalized.
+            // (cross((dy,-dx), (dx,dy)) = dy*dy - (-dx)*dx = dy²+dx² > 0.)
+            const off_sign = (reg.side > 0) ? +1 : -1
+            const px_perp = off_sign *  uy
+            const py_perp = off_sign * -ux
+            const BIG = (canvas.width + canvas.height) * 4
+            const aex = ax - ux * BIG, aey = ay - uy * BIG
+            const bex = bx + ux * BIG, bey = by + uy * BIG
+            octx.beginPath()
+            octx.moveTo(aex, aey)
+            octx.lineTo(bex, bey)
+            octx.lineTo(bex + px_perp * BIG, bey + py_perp * BIG)
+            octx.lineTo(aex + px_perp * BIG, aey + py_perp * BIG)
+            octx.closePath()
+            octx.clip()
+        }
+
+        const wx = gu.pos.x + reg.off_x
+        const wy = gu.pos.y + reg.off_y
+        const ox = cx + (wx - cam.x) * tile_px
+        const oy = cy + (wy - cam.y) * tile_px
+        const has_shader = gu.render && gu.render.type === 'shader' && gu.render.frag
+        if (!has_shader) {
+            octx.fillStyle = (reg.room === cur) ? '#7ad2ff' : '#a8c4ff'
+            octx.beginPath(); octx.arc(ox, oy, tile_px * 0.3, 0, Math.PI*2); octx.fill()
+            octx.strokeStyle = '#000'; octx.stroke()
+        }
+        octx.fillStyle = '#fff'; octx.font = '10px monospace'
+        octx.fillText(k.slice(0, 8), ox + tile_px*0.4, oy)
+        octx.restore()
+    }
+
+    // me — drawn last so it's on top of everyone else. If we have our own
+    // shader avatar, draw_shader_avatars already painted it; just draw a
+    // smaller marker dot if no shader. While in_game we hide self entirely.
+    if (!my_avatar_frag && !in_game.active) {
+        const my_ox = cx + (player.x - cam.x) * tile_px
+        const my_oy = cy + (player.y - cam.y) * tile_px
+        octx.fillStyle = '#ffd24a'
+        octx.beginPath(); octx.arc(my_ox, my_oy, tile_px * 0.35, 0, Math.PI*2); octx.fill()
+        octx.strokeStyle = '#000'; octx.lineWidth = 2; octx.stroke()
+    }
+}
+
+requestAnimationFrame(tick)
+</script>
+</body>
+</html>
