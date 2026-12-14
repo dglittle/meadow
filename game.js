@@ -34,6 +34,58 @@ const PORT = process.env.PORT ? +process.env.PORT : 8080
 // The room a viewer lands in when an address names this server but no room.
 const HOME_ROOM = process.env.HOME_ROOM || 'meadow'
 
+// ---------- limits and safety switches (all settable by env) ----------
+// A server is open to the internet and anyone may write to it, so every
+// resource a stranger can make us spend has a ceiling. SECURITY.md explains
+// each one. Defaults suit a small box (1 CPU, 1 GB).
+const env_int = (name, def) => {
+    const v = process.env[name]
+    return (v != null && v !== '' && Number.isFinite(+v)) ? +v : def
+}
+const env_on = (name) => /^(1|true|yes|on)$/i.test(process.env[name] || '')
+const LIMITS = {
+    body_bytes:        env_int('MAX_BODY_KB', 256) * 1024,   // one POST
+    msgs_per_post:     env_int('MAX_MSGS_PER_POST', 200),
+    room_bytes:        env_int('MAX_ROOM_KB', 1024) * 1024,  // one room, as JSON
+    world_bytes:       env_int('MAX_WORLD_MB', 64) * 1024 * 1024, // all rooms
+    rooms:             env_int('MAX_ROOMS', 200),
+    new_rooms_per_ip_per_hour: env_int('MAX_NEW_ROOMS_PER_IP_PER_HOUR', 10),
+    users_per_room:    env_int('MAX_USERS_PER_ROOM', 100),
+    user_record_bytes: env_int('MAX_USER_RECORD_KB', 32) * 1024,
+    room_n:            env_int('MAX_ROOM_N', 32),            // rooms are N x N tiles
+    sessions:          env_int('MAX_SESSIONS', 500),         // open event streams
+    sessions_per_ip:   env_int('MAX_SESSIONS_PER_IP', 20),
+    subs_per_session:  env_int('MAX_SUBS_PER_SESSION', 64),
+    msgs_per_sec:      env_int('MAX_MSGS_PER_SEC_PER_IP', 150), // burst is 4x
+    sig_age_ms:        env_int('MAX_SIG_AGE_SECS', 600) * 1000,
+    version_jump:      10000, // how far ahead of ours an incoming version may be
+    depth:             12,    // nesting depth of a change
+    nodes:             20000, // values in one change
+}
+// Writes must be signed unless ALLOW_UNSIGNED=1 (old tools, quick tests).
+const ALLOW_UNSIGNED = env_on('ALLOW_UNSIGNED')
+// The pre-Dec-2026 signature covered only the change, so it could be replayed
+// on another server or room. Off unless ALLOW_LEGACY_SIG=1.
+const ALLOW_LEGACY_SIG = env_on('ALLOW_LEGACY_SIG')
+// The comm URL(s) this server is known by, e.g. "https://host:61234/comm".
+// A signed write names the server it is for; we only accept ours. If unset
+// we fall back to the request's Host header, which a replaying attacker can
+// fake, so set this on any public server.
+const PUBLIC_URLS = (process.env.PUBLIC_URLS || '').split(',')
+    .map(x => x.trim().replace(/\/$/, '')).filter(Boolean)
+const TRUST_PROXY = env_on('TRUST_PROXY')   // take the client IP from x-forwarded-for
+const LOG_REQUESTS = env_on('LOG_REQUESTS') // one line per request (fills disks; debugging only)
+
+// A log that cannot be used to fill the disk: at most 20 lines a second.
+let _log_n = 0, _log_dropped = 0
+setInterval(() => {
+    if (_log_dropped) console.log(`(… ${_log_dropped} log lines dropped)`)
+    _log_n = 0; _log_dropped = 0
+}, 1000).unref()
+function log_limited(...args) {
+    if (_log_n++ < 20) console.log(...args); else _log_dropped++
+}
+
 // rooms: pubkey -> { shelf, subscribers: Set<sid> }
 const rooms = new Map()
 // sessions: sid -> { res: SSE response, subs: Set<pubkey> }
@@ -57,7 +109,130 @@ function broadcast_to_room(key, obj) {
     for (const sid of r.subscribers) send_to_session(sid, obj)
 }
 
-function new_sid() { return 's_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36) }
+function new_sid() { return 's_' + require('crypto').randomBytes(16).toString('base64url') }
+
+// Room keys: short and plain, so they are safe in URLs, logs and file names.
+function valid_key(k) { return typeof k === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(k) }
+
+// A room that holds nothing and has nobody watching is forgotten, so
+// subscribing to made-up names cannot grow the room table.
+function room_is_empty(r) { return r.shelf[0] == null }
+function drop_room_if_unused(key) {
+    const r = rooms.get(key)
+    if (r && room_is_empty(r) && r.shelf[1] == null && !r.subscribers.size) rooms.delete(key)
+}
+function count_real_rooms() {
+    let n = 0
+    for (const r of rooms.values()) if (!room_is_empty(r)) n++
+    return n
+}
+// Size bookkeeping: each room caches its JSON size (refreshed on world
+// edits, not on every position update).
+function room_bytes(r) {
+    if (r.bytes == null) r.bytes = room_is_empty(r) ? 0 : JSON.stringify(r.shelf).length
+    return r.bytes
+}
+function world_bytes() {
+    let n = 0
+    for (const r of rooms.values()) n += room_bytes(r)
+    return n
+}
+
+// ---------- per-IP rate limiting ----------
+const ip_state = new Map() // ip -> { tokens, t, sessions, new_rooms: [ms, ...] }
+function ip_get(ip) {
+    let st = ip_state.get(ip)
+    if (!st) { st = { tokens: LIMITS.msgs_per_sec * 4, t: Date.now(), sessions: 0, new_rooms: [] }; ip_state.set(ip, st) }
+    return st
+}
+function ip_take(ip, cost) {
+    const st = ip_get(ip)
+    const now = Date.now()
+    st.tokens = Math.min(LIMITS.msgs_per_sec * 4, st.tokens + (now - st.t) / 1000 * LIMITS.msgs_per_sec)
+    st.t = now
+    if (st.tokens < cost) return false
+    st.tokens -= cost
+    return true
+}
+setInterval(() => {
+    const now = Date.now()
+    for (const [ip, st] of ip_state) {
+        st.new_rooms = st.new_rooms.filter(t => now - t < 3600e3)
+        if (!st.sessions && !st.new_rooms.length && now - st.t > 60e3) ip_state.delete(ip)
+    }
+}, 60e3).unref()
+function ip_of(req) {
+    if (TRUST_PROXY) {
+        const xf = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+        if (xf) return xf
+    }
+    return req.socket.remoteAddress || '?'
+}
+
+// ---------- validating a change before it touches a room ----------
+// shelf_merge trusts its input: a version tree that does not match its value
+// makes it throw, or worse, leaves the room in a state where every later
+// merge throws. So every incoming change is checked against the room first.
+// Returns null if fine, else a short reason.
+const BAD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+function is_plain_obj(o) { return o && typeof o === 'object' && !Array.isArray(o) }
+function check_plain(val, budget, depth) {
+    if (--budget.n < 0) return 'change is too big'
+    if (val === null || typeof val === 'string' || typeof val === 'boolean') return null
+    if (typeof val === 'number') return Number.isFinite(val) ? null : 'bad number'
+    if (typeof val !== 'object') return 'bad value'
+    if (depth > LIMITS.depth) return 'change is nested too deep'
+    if (Array.isArray(val)) {
+        for (const x of val) { const e = check_plain(x, budget, depth + 1); if (e) return e }
+        return null
+    }
+    for (const k of Object.keys(val)) {
+        if (BAD_KEYS.has(k)) return 'bad key'
+        const e = check_plain(val[k], budget, depth + 1); if (e) return e
+    }
+    return null
+}
+function check_ver_num(n, cur_ver) {
+    if (!Number.isSafeInteger(n) || n < 0) return 'bad version'
+    const cur = cur_ver == null ? 0 : (Array.isArray(cur_ver) ? cur_ver[0] : cur_ver)
+    // A version far above ours would freeze that key for everyone else.
+    if (n > (Number.isSafeInteger(cur) ? cur : 0) + LIMITS.version_jump) return 'version too far ahead'
+    return null
+}
+function check_shelf(val, ver, cur_ver, budget, depth) {
+    if (depth > LIMITS.depth) return 'change is nested too deep'
+    if (ver == null) return check_plain(val === undefined ? null : val, budget, depth)
+    if (typeof ver === 'number') {
+        if (is_plain_obj(val)) return 'version does not match value'
+        return check_ver_num(ver, cur_ver) || check_plain(val === undefined ? null : val, budget, depth)
+    }
+    if (!Array.isArray(ver) || ver.length !== 2 || !is_plain_obj(ver[1]) || !is_plain_obj(val))
+        return 'version does not match value'
+    let e = check_ver_num(ver[0], cur_ver)
+    if (e) return e
+    if (--budget.n < 0) return 'change is too big'
+    const cur_sub = Array.isArray(cur_ver) && is_plain_obj(cur_ver[1]) ? cur_ver[1] : null
+    for (const k of Object.keys(ver[1])) {
+        if (BAD_KEYS.has(k)) return 'bad key'
+        e = check_shelf(val[k], ver[1][k], cur_sub ? cur_sub[k] : null, budget, depth + 1)
+        if (e) return e
+    }
+    for (const k of Object.keys(val)) {
+        if (BAD_KEYS.has(k)) return 'bad key'
+        if (ver[1][k] == null) { e = check_plain(val[k], budget, depth + 1); if (e) return e }
+    }
+    return null
+}
+function check_change(room, incoming) {
+    if (!Array.isArray(incoming) || incoming.length !== 2) return 'bad change shape'
+    const [val, ver] = incoming
+    if (!is_plain_obj(val)) return 'a room must be an object'
+    const e = check_shelf(val, ver, room.shelf[1], { n: LIMITS.nodes }, 0)
+    if (e) return e
+    if (val.N != null && !(Number.isInteger(val.N) && val.N >= 1 && val.N <= LIMITS.room_n))
+        return 'N must be a whole number from 1 to ' + LIMITS.room_n
+    return null
+}
 
 // ---------- seed a small starter world ----------
 //
@@ -2300,21 +2475,28 @@ function brain_tiles_in_room(room_key) {
     const v = r.shelf[0]
     if (!v || !v.tiles || !v.lib) return []
     const out = []
-    for (let y = 0; y < (v.N || 10); y++) {
-        for (let x = 0; x < (v.N || 10); x++) {
-            const t = v.tiles[`${x},${y}`]
-            if (!t) continue
-            for (const slot of ['base', 'overlay']) {
-                const obj = t[slot]
-                if (!obj || !obj.src_id) continue
-                const lib = v.lib[obj.src_id]
-                if (!lib || !lib.brain || !BRAINS[lib.brain]) continue
-                out.push({
-                    room_key, x, y, slot,
-                    src_id: obj.src_id, lib, obj,
-                    box: obj.box || lib.box || [1, 1],
-                })
-            }
+    // Walk the tiles that exist (never N x N: N is whatever a writer said).
+    if (typeof v.tiles !== 'object' || typeof v.lib !== 'object') return out
+    for (const xy of Object.keys(v.tiles)) {
+        const m = /^(\d{1,3}),(\d{1,3})$/.exec(xy)
+        if (!m) continue
+        const x = +m[1], y = +m[2]
+        const t = v.tiles[xy]
+        if (!t || typeof t !== 'object') continue
+        for (const slot of ['base', 'overlay']) {
+            const obj = t[slot]
+            if (!obj || typeof obj.src_id !== 'string') continue
+            const lib = v.lib[obj.src_id]
+            if (!lib || typeof lib.brain !== 'string'
+                || !Object.prototype.hasOwnProperty.call(BRAINS, lib.brain)) continue
+            const good_box = b => Array.isArray(b) && b.length === 2
+                && b.every(n => typeof n === 'number' && n > 0 && n <= 64)
+            out.push({
+                room_key, x, y, slot,
+                src_id: obj.src_id, lib, obj,
+                box: good_box(obj.box) ? obj.box : good_box(lib.box) ? lib.box : [1, 1],
+            })
+            if (out.length >= 64) return out // more game tiles than that is abuse
         }
     }
     return out
@@ -2356,8 +2538,10 @@ setInterval(() => {
     // Walk every room that has subscribers (no point ticking idle rooms).
     for (const [room_key, room] of rooms) {
         if (!room.subscribers || !room.subscribers.size) continue
-        const game_tiles = brain_tiles_in_room(room_key)
-        for (const gt of game_tiles) {
+        let game_tiles = []
+        try { game_tiles = brain_tiles_in_room(room_key) }
+        catch (e) { log_limited('brain scan failed:', room_key, e.message) }
+        for (const gt of game_tiles) try {
             const key = brain_inst_key(room_key, gt.x, gt.y, gt.slot, gt.src_id)
             const brain = BRAINS[gt.lib.brain]
             let inst = brain_instances.get(key)
@@ -2365,7 +2549,8 @@ setInterval(() => {
                 inst = {
                     state: brain.init(),
                     brain_name: gt.lib.brain,
-                    hz: gt.lib.brain_hz || 5,
+                    hz: (typeof gt.lib.brain_hz === 'number' && gt.lib.brain_hz > 0)
+                    ? Math.min(gt.lib.brain_hz, 40) : 5,
                     last_tick_ms: 0,
                     room_key, tile_x: gt.x, tile_y: gt.y,
                     slot: gt.slot, lib_id: gt.src_id,
@@ -2381,8 +2566,8 @@ setInterval(() => {
             if (now_ms - inst.last_tick_ms < period_ms) continue
             inst.last_tick_ms = now_ms
             const ctx = { players, now_ms,
-                          min_players: gt.lib.min_players || 1,
-                          max_players: gt.lib.max_players || 99 }
+                          min_players: Number.isInteger(gt.lib.min_players) ? gt.lib.min_players : 1,
+                          max_players: Number.isInteger(gt.lib.max_players) ? gt.lib.max_players : 99 }
             inst.state = brain.tick(inst.state, ctx)
             const decisions = brain.decisions(inst.state, ctx)
             // Publish as a game-user record in the room. pos.t keeps the
@@ -2397,6 +2582,9 @@ setInterval(() => {
                 broadcast_to_room(room_key, { key: room_key, op: 'change', change })
                 mark_dirty()
             }
+        } catch (e) {
+            // A game tile fed strange data must never take the server down.
+            log_limited('brain tick failed:', room_key, e.message)
         }
     }
 }, 25)  // ~40 Hz scheduler tick; brains downsample via their own hz.
@@ -2422,7 +2610,16 @@ function send_file(res, file_path, content_type) {
 function read_body(req) {
     return new Promise((resolve, reject) => {
         const chunks = []
-        req.on('data', c => chunks.push(c))
+        let size = 0
+        req.on('data', c => {
+            size += c.length
+            if (size > LIMITS.body_bytes) {
+                reject(Object.assign(new Error('body too large'), { too_large: true }))
+                req.destroy()
+                return
+            }
+            chunks.push(c)
+        })
         req.on('end', () => {
             try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null')) }
             catch (e) { reject(e) }
@@ -2451,8 +2648,10 @@ function b64u_bytes(s) {
     return Buffer.from(s, 'base64')
 }
 async function verify_sig(pub, str, sig) {
+    if (typeof pub !== 'string' || pub.length > 120 || typeof sig !== 'string' || sig.length > 200) return false
     let key = _pubkey_cache.get(pub)
     if (key === undefined) {
+        if (_pubkey_cache.size > 5000) _pubkey_cache.clear() // made-up keys must not pile up
         try {
             key = await crypto.subtle.importKey('raw', b64u_bytes(pub),
                 { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
@@ -2491,12 +2690,11 @@ async function verify_sig(pub, str, sig) {
 //             their shaders).
 //
 // Admin pubkeys: full bypass — may claim seed rooms, edit anything,
-// change any room's ownership/access. Currently: meadow (the agent) —
-// the world's keeper. Greg's key can join once he shares it. (Public
-// keys are public; the private halves are kept off this repo.)
-const ADMIN_PUBKEYS = new Set([
-    'BGoJJ1P5GxGHxczwWSU_v9UvdBVonGtcRm9rVgnpbUaAz_Nz2VqAFnFgcWX3aUKvZ393hyH7WfPRf6Cc7RiQeHk', // meadow
-])
+// change any room's ownership/access.
+// Set by env ADMIN_PUBKEYS (comma-separated). None by default: a server you
+// run should not obey a key you did not choose.
+const ADMIN_PUBKEYS = new Set((process.env.ADMIN_PUBKEYS || '').split(',')
+    .map(x => x.trim()).filter(Boolean))
 
 // Returns {ok, why?, stamps: [server-side merges to apply after]}.
 function signed_change_allowed(room, pub, incoming, now_ms) {
@@ -2582,46 +2780,116 @@ function touches_protected_users(change) {
     return Object.keys(users).some(k => k.startsWith('game:') || k.length >= 60)
 }
 
-async function handle_message(sid, msg) {
-    if (!msg || !msg.op) return
+// Signed writes, v2: the signed string is the JSON of
+//   { aud: "<comm url the writer is talking to>", key: "<room>", t: <ms>, change }
+// so a signature is good for one server, one room and a few minutes. A
+// server that collects your signed edits cannot replay them anywhere else.
+function aud_is_us(aud, ctx) {
+    if (typeof aud !== 'string') return false
+    const a = aud.replace(/\/$/, '')
+    if (PUBLIC_URLS.length) return PUBLIC_URLS.includes(a)
+    try { return new URL(a).host === ctx.host } catch (e) { return false }
+}
+
+async function handle_message(sid, msg, ctx) {
+    if (!msg || typeof msg !== 'object' || typeof msg.op !== 'string') return
     const sess = sessions.get(sid)
     if (!sess) return
     if (msg.op === 'subscribe' && Array.isArray(msg.keys)) {
-        for (const key of msg.keys) {
+        for (const key of msg.keys.slice(0, LIMITS.subs_per_session)) {
+            if (!valid_key(key)) continue
             if (sess.subs.has(key)) continue
+            if (sess.subs.size >= LIMITS.subs_per_session) break
             const r = get_room(key)
             r.subscribers.add(sid)
             sess.subs.add(key)
             send_to_session(sid, { key, op: 'snapshot', shelf: r.shelf })
         }
     } else if (msg.op === 'unsubscribe' && Array.isArray(msg.keys)) {
-        for (const key of msg.keys) {
+        for (const key of msg.keys.slice(0, LIMITS.subs_per_session)) {
+            if (!valid_key(key)) continue
             const r = rooms.get(key)
             if (r) r.subscribers.delete(sid)
             sess.subs.delete(key)
+            drop_room_if_unused(key)
         }
-    } else if (msg.op === 'merge' && msg.key && (msg.change || msg.change_json)) {
+    } else if (msg.op === 'merge' && valid_key(msg.key) && (msg.change || msg.change_json || msg.signed)) {
         let incoming = msg.change
+        const existed = rooms.has(msg.key)
         const r = get_room(msg.key)
         const reject = (why) => {
-            console.log(`[access] REJECT ${msg.key}: ${why}`)
+            log_limited(`[access] REJECT ${msg.key}: ${why}`)
             // Tell the writer so it can resync its optimistic local state.
-            send_to_session(sid, { key: msg.key, op: 'reject', why, shelf: r.shelf })
+            // The full room goes back at most once a second per session
+            // (a room is big; rejects must not become an amplifier).
+            const now = Date.now()
+            const full = !sess.last_resync || now - sess.last_resync > 1000
+            if (full) sess.last_resync = now
+            send_to_session(sid, full ? { key: msg.key, op: 'reject', why, shelf: r.shelf }
+                                      : { key: msg.key, op: 'reject', why })
+            if (!existed) drop_room_if_unused(msg.key)
         }
         let stamps = []
-        if (msg.change_json) {
+        let incoming_bytes = 0
+        let signer = null
+        if (msg.signed || msg.change_json) {
             // signed path: verify the exact string, then parse + policy-check
-            if (typeof msg.change_json !== 'string' || !msg.sig || !msg.pub) return
-            if (!(await verify_sig(msg.pub, msg.change_json, msg.sig))) {
+            const str = msg.signed || msg.change_json
+            if (typeof str !== 'string' || !msg.sig || !msg.pub) return
+            if (!msg.signed && !ALLOW_LEGACY_SIG) return reject('old signature format: reload the page')
+            if (!(await verify_sig(msg.pub, str, msg.sig))) {
                 return reject(`bad signature (pub ${String(msg.pub).slice(0, 12)}…)`)
             }
-            try { incoming = JSON.parse(msg.change_json) } catch (e) { return }
+            let parsed
+            try { parsed = JSON.parse(str) } catch (e) { return }
+            if (msg.signed) {
+                if (!parsed || typeof parsed !== 'object') return reject('bad signed write')
+                if (parsed.key !== msg.key) return reject('signed for another room')
+                if (!aud_is_us(parsed.aud, ctx)) return reject('signed for another server')
+                if (typeof parsed.t !== 'number' || Math.abs(Date.now() - parsed.t) > LIMITS.sig_age_ms)
+                    return reject('signature too old (is your clock right?)')
+                incoming = parsed.change
+            } else incoming = parsed
+            incoming_bytes = str.length
+            signer = msg.pub
+            const bad = check_change(r, incoming)
+            if (bad) return reject(bad)
             const res = signed_change_allowed(r, msg.pub, incoming, Date.now())
             if (!res.ok) return reject(res.why)
             stamps = res.stamps
         } else {
+            if (!ALLOW_UNSIGNED) return reject('this server takes signed writes only')
+            // An unversioned write is a bare value; give it the shelf shape.
+            if (!Array.isArray(incoming)) incoming = [incoming, null]
+            const bad = check_change(r, incoming)
+            if (bad) return reject(bad)
+            incoming_bytes = JSON.stringify(incoming).length
             const res = unsigned_change_allowed(r, incoming)
             if (!res.ok) return reject(res.why)
+        }
+        // ── quotas ──
+        const in_val = incoming[0]
+        const touches_world = Object.keys(in_val).some(k => k !== 'users')
+        if (room_is_empty(r)) {
+            // this write creates the room
+            if (count_real_rooms() >= LIMITS.rooms) return reject('this server is full (no new rooms)')
+            const st = ip_get(ctx.ip)
+            st.new_rooms = st.new_rooms.filter(t => Date.now() - t < 3600e3)
+            if (st.new_rooms.length >= LIMITS.new_rooms_per_ip_per_hour)
+                return reject('too many new rooms from you this hour')
+            st.new_rooms.push(Date.now())
+        }
+        if (touches_world) {
+            if (room_bytes(r) + incoming_bytes > LIMITS.room_bytes) return reject('this room is full')
+            if (world_bytes() + incoming_bytes > LIMITS.world_bytes) return reject('this server is full')
+        }
+        if (in_val.users != null) {
+            if (!is_plain_obj(in_val.users)) return reject('bad users')
+            if (incoming_bytes > LIMITS.user_record_bytes && !touches_world) return reject('user record too big')
+            const have = (r.shelf[0] && r.shelf[0].users) || {}
+            const fresh = Object.keys(in_val.users).filter(k => in_val.users[k] != null && have[k] == null)
+            if (fresh.length && Object.keys(have).length + fresh.length > LIMITS.users_per_room)
+                return reject('this room is crowded')
         }
         // Root-version guard: a client change may never claim a HIGHER root
         // version than the server's when the room already exists. Legit
@@ -2638,9 +2906,17 @@ async function handle_message(sid, msg) {
             }
         }
         const change = shelf_merge(r.shelf, incoming)
+        if (touches_world) r.bytes = null // re-measure on next use
         if (change) {
             broadcast_to_room(msg.key, { key: msg.key, op: 'change', change })
             mark_dirty()
+        }
+        // A user record may not grow without bound through many small writes.
+        if (signer && in_val.users && r.shelf[0] && r.shelf[0].users && r.shelf[0].users[signer]
+            && JSON.stringify(r.shelf[0].users[signer]).length > LIMITS.user_record_bytes) {
+            const c3 = shelf_merge(r.shelf, { users: { [signer]: null } })
+            if (c3) broadcast_to_room(msg.key, { key: msg.key, op: 'change', change: c3 })
+            return reject('user record too big')
         }
         // Server-side capture stamps (authoritative {by, t} on what was won).
         for (const st of stamps) {
@@ -2656,9 +2932,11 @@ async function handle_message(sid, msg) {
 const handle_request = async (req, res) => {
     const u = url.parse(req.url, true)
     const t0 = Date.now()
-    console.log(`[req] ${req.method} ${u.pathname}`)
-    res.on('finish', () => console.log(`  [done] ${req.method} ${u.pathname} ${res.statusCode} ${Date.now() - t0}ms`))
-    res.on('close',  () => { if (!res.writableFinished) console.log(`  [aborted] ${req.method} ${u.pathname} after ${Date.now() - t0}ms`) })
+    const ip = ip_of(req)
+    if (LOG_REQUESTS) {
+        log_limited(`[req] ${req.method} ${u.pathname}`)
+        res.on('finish', () => log_limited(`  [done] ${req.method} ${u.pathname} ${res.statusCode} ${Date.now() - t0}ms`))
+    }
 
     // CORS preflight
     if (req.method === 'OPTIONS') {
@@ -2680,6 +2958,12 @@ const handle_request = async (req, res) => {
 
     // multiplexed comm endpoint
     if (u.pathname === '/comm/stream' && req.method === 'GET') {
+        const ipst = ip_get(ip)
+        if (sessions.size >= LIMITS.sessions || ipst.sessions >= LIMITS.sessions_per_ip) {
+            res.writeHead(503, { 'access-control-allow-origin': '*', 'retry-after': '30' })
+            return res.end('too many connections')
+        }
+        ipst.sessions++
         res.writeHead(200, {
             'content-type': 'text/event-stream',
             'cache-control': 'no-cache',
@@ -2695,9 +2979,11 @@ const handle_request = async (req, res) => {
         const hb = setInterval(() => { try { res.write(`: heartbeat\n\n`) } catch (e) {} }, 20000)
         req.on('close', () => {
             clearInterval(hb)
+            ipst.sessions = Math.max(0, ipst.sessions - 1)
             for (const key of sess.subs) {
                 const r = rooms.get(key)
                 if (r) r.subscribers.delete(sid)
+                drop_room_if_unused(key)
             }
             sessions.delete(sid)
         })
@@ -2706,11 +2992,22 @@ const handle_request = async (req, res) => {
 
     if (u.pathname === '/comm' && req.method === 'POST') {
         let body
-        try { body = await read_body(req) } catch (e) { return send_json(res, 400, { error: 'bad json' }) }
+        try { body = await read_body(req) }
+        catch (e) { return send_json(res, e.too_large ? 413 : 400, { error: e.too_large ? 'too large' : 'bad json' }) }
         const sid = body && body.sid
-        if (!sid || !sessions.has(sid)) return send_json(res, 400, { error: 'unknown sid' })
+        if (typeof sid !== 'string' || !sessions.has(sid)) return send_json(res, 400, { error: 'unknown sid' })
         const msgs = Array.isArray(body.msgs) ? body.msgs : [body]
-        for (const m of msgs) await handle_message(sid, m)
+        if (msgs.length > LIMITS.msgs_per_post) return send_json(res, 413, { error: 'too many messages' })
+        if (!ip_take(ip, Math.max(1, msgs.length))) {
+            res.setHeader('retry-after', '1')
+            return send_json(res, 429, { error: 'slow down' })
+        }
+        const ctx = { ip, host: String(req.headers.host || '') }
+        for (const m of msgs) {
+            // One bad message must not take the server (or the rest of the batch) down.
+            try { await handle_message(sid, m, ctx) }
+            catch (e) { log_limited('message failed:', e && e.message) }
+        }
         return send_json(res, 200, { ok: true })
     }
 
@@ -2753,8 +3050,15 @@ setInterval(() => {
         if (!v || !v.users) continue
         const drop = {}
         for (const [k, u2] of Object.entries(v.users)) {
+            // A timestamp from the future would otherwise never expire.
             const t = u2 && u2.pos && u2.pos.t
-            if (!t || now_ms - t > 30000) drop[k] = null
+            if (typeof t !== 'number' || now_ms - t > 30000 || t - now_ms > 60000) drop[k] = null
+        }
+        // Forget the version entries of users long gone, or every key that
+        // ever visited would stay in the room's version tree forever.
+        const uver = Array.isArray(room.shelf[1]) && room.shelf[1][1] && room.shelf[1][1].users
+        if (Array.isArray(uver) && uver[1]) {
+            for (const k of Object.keys(uver[1])) if (v.users[k] == null && !(k in drop)) delete uver[1][k]
         }
         if (Object.keys(drop).length) {
             const change = shelf_merge(room.shelf, { users: drop })
@@ -2786,7 +3090,7 @@ function mark_dirty() { world_dirty = true }
 function save_world(reason) {
     try {
         const out = {}
-        for (const [key, room] of rooms) out[key] = room.shelf
+        for (const [key, room] of rooms) if (!room_is_empty(room)) out[key] = room.shelf
         const tmp = WORLD_FILE + '.tmp'
         fs.writeFileSync(tmp, JSON.stringify(out))
         fs.renameSync(tmp, WORLD_FILE)
@@ -2798,6 +3102,8 @@ function save_world(reason) {
 try {
     if (fs.existsSync(WORLD_FILE)) {
         const data = JSON.parse(fs.readFileSync(WORLD_FILE, 'utf8'))
+        // Keep the copy we started from, in case this run ends up with a worse one.
+        try { fs.copyFileSync(WORLD_FILE, WORLD_FILE + '.bak') } catch (e) {}
         let n = 0
         for (const [key, shelf] of Object.entries(data)) {
             get_room(key).shelf = shelf
@@ -2812,7 +3118,18 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => { save_world(sig); process.exit(0) })
 }
 
+// Whatever slips through: log it and keep serving. A crash loses everyone's
+// connection and up to 10 seconds of edits.
+process.on('uncaughtException', e => log_limited('uncaught:', e && e.stack || e))
+process.on('unhandledRejection', e => log_limited('unhandled rejection:', e && e.stack || e))
+server.maxConnections = LIMITS.sessions * 4
+server.headersTimeout = 15000
+server.requestTimeout = 30000
+
 server.listen(PORT, () => {
+    if (!PUBLIC_URLS.length) console.log('note: PUBLIC_URLS is not set; signed writes are checked against the Host header only (see SECURITY.md)')
+    if (ALLOW_UNSIGNED) console.log('note: ALLOW_UNSIGNED is on; anyone can write to open rooms without a key')
+    if (ALLOW_LEGACY_SIG) console.log('note: ALLOW_LEGACY_SIG is on; old replayable signatures are accepted')
     console.log(`game world server: http://localhost:${PORT}`)
     console.log(`  rooms seeded: ${[...rooms.keys()].join(', ')}`)
 })

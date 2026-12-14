@@ -80,9 +80,9 @@ async function main() {
     const signed_user_merge = async (identity, record, claim_pub) => {
         const probe = clone_shelf()
         const change = shelf_merge(probe, { users: { [identity.id]: record } })
-        const change_json = JSON.stringify(change)
+        const change_json = JSON.stringify({ aud: BASE + '/comm', key: ROOM, t: Date.now(), change })
         const sig = await sign(identity.priv, change_json)
-        await post([{ op: 'merge', key: ROOM, change_json, sig, pub: claim_pub || identity.id }])
+        await post([{ op: 'merge', key: ROOM, signed: change_json, sig, pub: claim_pub || identity.id }])
         await wait(600)
         return change_json
     }
@@ -100,10 +100,10 @@ async function main() {
         const probe = clone_shelf()
         shelf_merge(probe, shelf)
         const change = shelf_merge(probe, { users: { [A.id]: { pos: { x: 3.5, y: 3.5, t: Date.now() } } } })
-        const change_json = JSON.stringify(change)
+        const change_json = JSON.stringify({ aud: BASE + '/comm', key: ROOM, t: Date.now(), change })
         const sig = await sign(A.priv, change_json)
         const tampered = change_json.replace('3.5', '9.5')
-        await post([{ op: 'merge', key: ROOM, change_json: tampered, sig, pub: A.id }])
+        await post([{ op: 'merge', key: ROOM, signed: tampered, sig, pub: A.id }])
         await wait(600)
         const p = users()[A.id] && users()[A.id].pos
         check('tampered payload rejected', !(p && (p.x === 9.5 || p.x === 3.5)))

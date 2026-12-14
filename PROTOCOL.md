@@ -90,9 +90,8 @@ your local copy of that room with the shelf given.
 
     { "op": "subscribe",   "keys": ["meadow", "forest"] }
     { "op": "unsubscribe", "keys": ["forest"] }
-    { "op": "merge", "key": "meadow", "change": [value, version] }             // unsigned
-    { "op": "merge", "key": "meadow", "change_json": "<the change, as a string>",
-      "sig": "<base64url>", "pub": "<base64url>" }                             // signed
+    { "op": "merge", "key": "meadow", "signed": "<string>", "sig": "<base64url>", "pub": "<base64url>" }
+    { "op": "merge", "key": "meadow", "change": [value, version] }   // unsigned; most servers refuse
 
 After `subscribe` the server sends a snapshot of each room, then changes as
 they happen. A merge is applied, then broadcast to everyone subscribed.
@@ -101,7 +100,18 @@ they happen. A merge is applied, then broadcast to everyone subscribed.
 
 A visitor is an ECDSA P-256 key pair made by the viewer and kept by it. The
 public key (raw, base64url) is the visitor's id on every server: there are no
-accounts. A signed merge signs the exact `change_json` string with SHA-256.
+accounts.
+
+A signed merge carries a string, `signed`, and a signature over exactly those
+bytes (ECDSA, SHA-256, base64url). The string is JSON:
+
+    { "aud": "https://host/comm", "key": "meadow", "t": 1797251702238, "change": [value, version] }
+
+`aud` is the comm URL the writer is talking to, `key` the room, `t` the time
+in milliseconds. A server must refuse a write whose `aud` is not its own URL,
+whose `key` is not the room being written, or whose `t` is more than a few
+minutes off. So a signature works on one server, in one room, for a short
+while, and a server cannot replay your writes somewhere else.
 
 What a server accepts is its own business. The reference server's rules:
 anyone may write their own `users[<their pubkey>]` record; a room with no
@@ -109,12 +119,14 @@ owner can be claimed by setting `owner` to your key; `access` is `open`
 (anyone edits), `owner` (only the owner) or `capture` (tiles and edges can be
 taken and are then locked for `capture_secs`).
 
-## 6. Known gaps
+## 6. Limits and known gaps
 
-- **A signature does not name the server or room it was made for.** A hostile
-  server could replay a change you signed there against a room you own on
-  another server. Until the signed string includes the room address, do not
-  edit worlds on servers you do not trust with the key you use at home.
+A server may refuse any write (too big, too fast, too many rooms) and says
+why in the `reject`. A full `reject` carries the room's shelf; a server may
+leave it out when rejects come quickly. Room keys are 1 to 100 characters of
+`A-Z a-z 0-9 _ -`. SECURITY.md lists the reference server's limits and what is
+still open.
+
 - A room's shaders run on the visitor's GPU. A heavy shader can make a viewer
   slow; a viewer may refuse or time out shaders it does not like.
 - There is no directory of servers. You find rooms the way you find web pages:

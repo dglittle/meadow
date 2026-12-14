@@ -26,6 +26,7 @@ server or viewer.
 | `index.html` | the whole client, one file (WebGL, no build step) |
 | `game.js` | the game server, plain Node, no dependencies |
 | `PROTOCOL.md` | the room JSON, the sync and the wire format |
+| `SECURITY.md` | running a server safely: limits, the audit, what is open |
 | `shelf-merge.js` | [shelf](https://github.com/dglittle/shelf), the small CRDT that syncs rooms (vendored) |
 | `test_*.js`, `inspect.js` | scripts that test or inspect a running server |
 | `gen/` | optional: a daemon that writes shaders with an AI when a player asks for one |
@@ -53,12 +54,20 @@ Environment variables:
 - `CERT_DIR`: a folder holding `privkey.pem` and `fullchain.pem`. If they are
   readable the server speaks https, which a page served over https needs.
   Otherwise it falls back to plain http.
+- `PUBLIC_URLS`: the comm URL(s) people reach you at, e.g.
+  `https://example.com:61234/comm`. Set this on any public server.
 - `HOME_ROOM`: the room a visitor lands in when an address names your server
   but no room (default `meadow`).
 - `WORLD_FILE`: where the world is saved (default `world.json` next to
   `game.js`). Delete it to start again from the seed world in the code.
 
-Tests run against a live server: `node test_sync.js [base-url]`.
+Before running one in public, read [SECURITY.md](SECURITY.md): what protects
+you, every limit and its default, and what is still open.
+
+Tests run against a live server. `node test_security.js [base-url]` attacks a
+default server. The older `test_sync.js`, `test_identity.js` and
+`test_access.js` also send unsigned writes, so start the server with
+`ALLOW_UNSIGNED=1` for those.
 
 ## License
 

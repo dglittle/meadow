@@ -81,11 +81,11 @@ async function main() {
         const probe = structuredClone(sf(key))
         const change = shelf_merge(probe, obj)
         if (!change) return
-        const change_json = JSON.stringify(change)
+        const change_json = JSON.stringify({ aud: COMM, key, t: Date.now(), change: change })
         const sig = Buffer.from(await crypto.subtle.sign(
             { name: 'ECDSA', hash: 'SHA-256' }, me.priv,
             Buffer.from(change_json, 'utf8'))).toString('base64url')
-        await post([{ op: 'merge', key, change_json, sig, pub: me.pub }])
+        await post([{ op: 'merge', key, signed: change_json, sig, pub: me.pub }])
         await wait(350)
         shelf_merge(sf(key), change) // reflect locally for later reads
     }

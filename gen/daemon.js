@@ -1,4 +1,8 @@
-// gen/daemon.js — meadow's AI shader smith (runs on Greg's Mac).
+// gen/daemon.js — meadow's AI shader smith.
+//
+// WARNING: this passes text typed by any visitor to a `claude -p` process on
+// the machine it runs on. Do not run it against a public server unless it is
+// in a container with nothing in it. See SECURITY.md.
 //
 // The game server doubles as the relay: shader-generation jobs live in a
 // special shelf room, 'ai' (never rendered — it has no tiles). This
@@ -175,11 +179,11 @@ function merge(key, change) {
         const c = shelf_merge(shelf_for(key), change)
         if (!c) return
         if (MY_PRIV) {
-            const change_json = JSON.stringify(c)
+            const change_json = JSON.stringify({ aud: COMM, key, t: Date.now(), change: c })
             const sig = Buffer.from(await crypto.subtle.sign(
                 { name: 'ECDSA', hash: 'SHA-256' }, MY_PRIV,
                 Buffer.from(change_json, 'utf8'))).toString('base64url')
-            await post([{ op: 'merge', key, change_json, sig, pub: MY_PUB }])
+            await post([{ op: 'merge', key, signed: change_json, sig, pub: MY_PUB }])
         } else {
             await post([{ op: 'merge', key, change: c }])
         }

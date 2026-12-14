@@ -246,6 +246,19 @@
 
 const servers = new Map() // comm_url -> Server
 
+// Rooms come from servers we have no reason to trust. Much of the viewer
+// loops N x N, so a room claiming N = a billion would freeze the tab: pin N
+// to something sane in our local copy (the server's copy is untouched).
+const MAX_ROOM_N = 64
+function room_sanitize(r) {
+    const v = r.shelf[0]
+    if (!v || typeof v !== 'object') return
+    if (!(Number.isInteger(v.N) && v.N >= 1 && v.N <= MAX_ROOM_N)) v.N = 10
+    if (v.tiles != null && typeof v.tiles !== 'object') v.tiles = {}
+    if (v.lib != null && typeof v.lib !== 'object') v.lib = {}
+    if (v.users != null && typeof v.users !== 'object') v.users = {}
+}
+
 function abs_url(u, base) {
     try { return new URL(u, base || location.href).toString() } catch (e) { return null }
 }
@@ -303,7 +316,7 @@ class Server {
             this.errored = false
             // Optional: the server's front-door room, used when an address
             // names a server but no room.
-            if (typeof msg.home === 'string' && msg.home) this.home = msg.home
+            if (typeof msg.home === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(msg.home)) this.home = msg.home
             if (typeof on_server_hello === 'function') on_server_hello(this)
             // (re-)subscribe to everything we care about
             const all = [...this.subs, ...this.pending_subs]
@@ -322,12 +335,14 @@ class Server {
             this._room(msg.key).answered = true
             if (!msg.shelf || (msg.shelf[0] == null && msg.shelf[1] == null)) return
             const r = this._room(msg.key)
-            shelf_merge(r.shelf, msg.shelf)
+            try { shelf_merge(r.shelf, msg.shelf) } catch (e) { console.warn('bad snapshot', msg.key, e) }
+            room_sanitize(r)
             return
         }
         if (msg.op === 'change') {
             const r = this._room(msg.key)
-            shelf_merge(r.shelf, msg.change)
+            try { shelf_merge(r.shelf, msg.change) } catch (e) { console.warn('bad change', msg.key, e) }
+            room_sanitize(r)
             return
         }
         if (msg.op === 'reject') {
@@ -335,8 +350,13 @@ class Server {
             // local merge can't be un-merged (CRDT versions only ratchet),
             // so reset the room to the server's authoritative shelf.
             const r = this._room(msg.key)
-            r.shelf[0] = msg.shelf[0]
-            r.shelf[1] = msg.shelf[1]
+            // (a server sends the full room with a reject at most once a
+            // second; the rest come without it)
+            if (Array.isArray(msg.shelf) && msg.shelf.length === 2) {
+                r.shelf[0] = msg.shelf[0]
+                r.shelf[1] = msg.shelf[1]
+                room_sanitize(r)
+            }
             console.warn('[access] write rejected — room resynced:', msg.key, msg.why || '')
             show_toast('✋ ' + (msg.why || 'write rejected') + '  (' + msg.key + ')')
             return
@@ -432,9 +452,11 @@ class Server {
         this.in_flight++
         for (const [key, change] of selfs) {
             try {
-                const change_json = JSON.stringify(change)
-                const sig = await sign_str(change_json)
-                msgs.push({ op: 'merge', key, change_json, sig, pub: me_pubkey })
+                // The signed string names this server and room and carries
+                // the time, so the signature is useless anywhere else.
+                const signed = JSON.stringify({ aud: this.comm_url, key, t: Date.now(), change })
+                const sig = await sign_str(signed)
+                msgs.push({ op: 'merge', key, signed, sig, pub: me_pubkey })
             } catch (e) { console.warn('signing failed; dropping self post', e) }
         }
         if (!msgs.length) {
@@ -459,11 +481,11 @@ class Server {
             // (CRDT-safe: re-applying the same delta is a no-op when
             // the local shelf is already at-or-past that version).
             for (const m of msgs) {
-                if (m.op === 'merge' && m.change_json) {
+                if (m.op === 'merge' && m.signed) {
                     // signed self-record merge: refold into the self bundle
                     // (it will be re-signed on the next fire)
                     try {
-                        const change = JSON.parse(m.change_json)
+                        const change = JSON.parse(m.signed).change
                         const existing = this.pending_signed.get(m.key)
                         if (existing) shelf_merge(existing, change)
                         else this.pending_signed.set(m.key, change)

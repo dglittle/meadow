@@ -73,9 +73,9 @@ async function main() {
         const probe = structuredClone(shelf_for(ROOM))
         const change = shelf_merge(probe, obj)
         if (!change) return
-        const change_json = JSON.stringify(change)
+        const change_json = JSON.stringify({ aud: BASE + '/comm', key: ROOM, t: Date.now(), change })
         const sig = await sign(who.priv, change_json)
-        await post([{ op: 'merge', key: ROOM, change_json, sig, pub: who.id }])
+        await post([{ op: 'merge', key: ROOM, signed: change_json, sig, pub: who.id }])
         await wait(450)
     }
     const send_unsigned = async (key, obj) => {
@@ -154,9 +154,9 @@ async function main() {
             await send_unsigned('meadow', { access_probe: null })  // clean up
             const probe = structuredClone(shelf_for('meadow'))
             const change = shelf_merge(probe, { owner: A.id })
-            const change_json = JSON.stringify(change)
+            const change_json = JSON.stringify({ aud: BASE + '/comm', key: 'meadow', t: Date.now(), change })
             const sig = await sign(A.priv, change_json)
-            await post([{ op: 'merge', key: 'meadow', change_json, sig, pub: A.id }])
+            await post([{ op: 'merge', key: 'meadow', signed: change_json, sig, pub: A.id }])
             await wait(450)
             check('seed hub unclaimable', mv().owner === 'seed')
         } else {
@@ -166,9 +166,9 @@ async function main() {
                 mv().access_probe !== 'ok' && rejects.length > before)
             const probe = structuredClone(shelf_for('meadow'))
             const change = shelf_merge(probe, { owner: A.id })
-            const change_json = JSON.stringify(change)
+            const change_json = JSON.stringify({ aud: BASE + '/comm', key: 'meadow', t: Date.now(), change })
             const sig = await sign(A.priv, change_json)
-            await post([{ op: 'merge', key: 'meadow', change_json, sig, pub: A.id }])
+            await post([{ op: 'merge', key: 'meadow', signed: change_json, sig, pub: A.id }])
             await wait(450)
             check('owned hub not stealable', mv().owner === hub_owner)
         }

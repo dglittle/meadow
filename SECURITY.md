@@ -1,0 +1,131 @@
+# Running a meadow server safely
+
+A meadow server is a public write endpoint: strangers send it JSON and it
+keeps what they send. This file says what protects you, what each limit is,
+and what is still open. Audit and limits date from December 2026.
+
+## Before you put one on the internet
+
+1. **Set `PUBLIC_URLS`** to the comm URL people will use, e.g.
+   `PUBLIC_URLS=https://example.com:61234/comm`. Signed writes name the server
+   they are for, and this is how your server knows its own name. Without it
+   the server compares against the request's Host header, which someone
+   replaying a signature can fake.
+2. **Serve https** (`CERT_DIR`). Viewers on https pages cannot reach http.
+3. **Run it as an ordinary user**, not root, in its own folder. It needs to
+   write one file, `world.json` (and `world.json.bak`).
+4. **Leave `ALLOW_UNSIGNED` and `ALLOW_LEGACY_SIG` off.**
+5. Leave `ADMIN_PUBKEYS` empty unless you mean it: those keys bypass every
+   rule on your server.
+
+The server has no dependencies beyond Node itself, runs no code it is sent
+(shaders run in visitors' browsers, never on the server), reads two fixed
+files to serve the page, and holds no passwords or personal data. What it
+stores is the world and, per visitor, a public key and a position.
+
+## Limits
+
+Every one is an environment variable. Defaults suit a small machine.
+
+| variable | default | what it bounds |
+| --- | --- | --- |
+| `MAX_BODY_KB` | 256 | size of one POST |
+| `MAX_MSGS_PER_POST` | 200 | messages in one POST |
+| `MAX_MSGS_PER_SEC_PER_IP` | 150 | sustained message rate per address (bursts to 4x); over it, 429 |
+| `MAX_SESSIONS` | 500 | open event streams in total |
+| `MAX_SESSIONS_PER_IP` | 20 | open event streams per address |
+| `MAX_SUBS_PER_SESSION` | 64 | rooms one stream may watch |
+| `MAX_ROOMS` | 200 | rooms on the server |
+| `MAX_NEW_ROOMS_PER_IP_PER_HOUR` | 10 | new rooms per address per hour |
+| `MAX_ROOM_KB` | 1024 | one room, as JSON (a seed room is about 90 KB) |
+| `MAX_WORLD_MB` | 64 | all rooms together, so also `world.json` and memory |
+| `MAX_USERS_PER_ROOM` | 100 | visitor records in a room |
+| `MAX_USER_RECORD_KB` | 32 | one visitor's record (position, avatar shader) |
+| `MAX_ROOM_N` | 32 | a room's side, in tiles |
+| `MAX_SIG_AGE_SECS` | 600 | how old a signed write may be |
+
+Switches: `ALLOW_UNSIGNED=1`, `ALLOW_LEGACY_SIG=1`, `TRUST_PROXY=1` (take the
+visitor's address from `x-forwarded-for`; only behind a proxy you run),
+`LOG_REQUESTS=1` (a line per request; for debugging).
+
+Worst case with defaults: about 64 MB of world in memory and on disk, 500
+connections, and a log that grows by at most 20 lines a second.
+
+## What the December 2026 audit found and fixed
+
+Found by reading `game.js` and attacking a local copy. `test_security.js`
+replays the attacks; run it against a throwaway server.
+
+Could take the server down with one request, no key needed:
+- A game tile with a malformed `box` threw inside the 40 Hz game loop and
+  killed the process. (Reproduced.)
+- A room with `N` set to a billion made that loop spin forever. (Reproduced.)
+- Any exception while handling a message was an unhandled promise rejection,
+  which ends a Node process.
+
+Could exhaust memory or disk:
+- No limit on request size, room size, room count, connections or rate.
+- Subscribing to made-up room names created a room entry each, and they were
+  written to `world.json`.
+- Every visitor key ever seen stayed in each room's version tree.
+- A user record stamped far in the future was never cleaned up.
+- Two log lines per request, forever.
+
+Could damage a room for everyone:
+- A version number near the top of the range froze a key: nobody could
+  write over it again. Versions may now run at most 10,000 ahead of the
+  server's.
+- A value whose version tree did not match its shape could leave a room that
+  no longer merged. Every change is now checked against the room first.
+- `__proto__` and similar keys are refused.
+
+Identity:
+- **Signatures were replayable.** A signature covered only the change, so a
+  server you edited on could replay your edit against a room you own
+  elsewhere. Signed writes now carry the server, the room and the time (see
+  PROTOCOL.md section 5).
+- Unsigned writes were accepted in open rooms. Now refused by default.
+- One admin key was built into the code. Now `ADMIN_PUBKEYS`, empty by
+  default.
+- Session ids came from `Math.random`. Now from the system's random source.
+- A rejected write sent the whole room back every time, so a small request
+  could be made to cost a large reply. Now at most once a second per stream.
+
+## Still open
+
+- **Open rooms can be vandalised.** `access: open` means anyone with a key
+  may change anything. That is the point of them, but there is no undo, no
+  history and no ban list. Claim rooms you care about and set them to `owner`
+  or `capture`. Rate limits are per address, and keys cost nothing to make,
+  so limits slow a vandal and do not stop one.
+- **A room can be filled.** Deleted keys leave a version entry behind, and
+  those count toward `MAX_ROOM_KB`. Someone allowed to write to a room can
+  fill it until it accepts nothing more. Only the server's owner can fix that
+  (stop the server and edit `world.json`).
+- **Per-address limits are blunt.** Many people behind one address share a
+  budget; one person with many addresses gets many budgets.
+- **Only the room's owner field guards a room.** Lose the browser's key (it
+  lives in local storage, one per site) and the room is orphaned. There is no
+  key export, recovery or rotation yet.
+- **No server-to-server trust.** Nothing verifies that a linked room is what
+  it was yesterday. A link is a link.
+- **`gen/daemon.js` is not safe to run against a public server as is.** It
+  feeds text typed by any visitor to a `claude -p` process on the machine it
+  runs on. It has a token budget, but nothing stops a visitor from trying to
+  talk that process into reading local files. Run it only for people you
+  trust, or in a container with nothing in it.
+
+## For people visiting
+
+Visiting a room means running its shaders on your GPU and connecting to its
+server, which then knows your address and your public key (the same key on
+every server, per viewer site). A shader cannot read your files or your
+keys; it can be slow enough to stall the tab. The viewer treats every field
+of a room as untrusted: it escapes text, clamps sizes, and never runs a
+room's content as JavaScript.
+
+## Reporting a problem
+
+Open an issue at https://github.com/dglittle/meadow/issues, or for something
+that should not be public yet, use GitHub's private vulnerability reporting
+on the repo.
