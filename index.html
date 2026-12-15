@@ -187,7 +187,7 @@
 </div>
 <div id="nav_status"></div>
 <div id="hud"></div>
-<div id="help">arrow keys / WASD (or touch-drag) · scroll zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
+<div id="help">arrow keys / WASD (or touch-drag) · scroll or pinch zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
 
 <button id="wedit_toggle" title="toggle edit mode (e)">✎ edit</button>
 <div id="room_panel"></div>
@@ -3541,8 +3541,30 @@ function _joy_end(ev) {
     for (const c of (ev.touches || [])) if (c.identifier === touch_move.id) return
     touch_move = null // our finger is gone
 }
+// Pinch to zoom: two fingers on the world. The zoom follows the distance
+// between them, with the same limits as the desktop scroll wheel (the
+// per-frame clamp in tick()). While pinching nobody walks: the joystick is
+// dropped, and it stays dropped until every finger has lifted, so the
+// finger left over after a pinch doesn't send the player wandering.
+let pinch = null          // { dist } while two fingers are down
+let pinch_cooldown = false // true from pinch start until all fingers lift
+function _pinch_dist(ev) {
+    const a = ev.touches[0], b = ev.touches[1]
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+}
+// iOS Safari's own page-level pinch would fight ours.
+for (const g of ['gesturestart', 'gesturechange', 'gestureend'])
+    document.addEventListener(g, (ev) => { if (!wedit_open) ev.preventDefault() }, { passive: false })
+
 canvas.addEventListener('touchstart', (ev) => {
     if (!ev.touches || !ev.touches.length) return
+    if (!wedit_open && !in_game.active && ev.touches.length >= 2) {
+        pinch = { dist: _pinch_dist(ev) }
+        pinch_cooldown = true
+        touch_move = null
+        ev.preventDefault()
+        return
+    }
     // World editor open: do NOT preventDefault and do NOT joystick — the
     // editor's tile/cardinal picking runs on 'click', and preventDefault
     // on touchstart suppresses the browser's synthesized click entirely
@@ -3553,23 +3575,37 @@ canvas.addEventListener('touchstart', (ev) => {
         _drag_active = true
         _drag_last_cell = null
         _drag_record(t.clientX, t.clientY)
-    } else if (!touch_move) {
+    } else if (!touch_move && !pinch_cooldown) {
         _joy_start(t)
     }
     ev.preventDefault()
 }, { passive: false })
+function _pinch_end(ev) {
+    const n = (ev.touches || []).length
+    if (n < 2) pinch = null
+    if (n === 0) pinch_cooldown = false
+}
 canvas.addEventListener('touchend', (ev) => {
     _drag_active = false
     _drag_last_cell = null
     _joy_end(ev)
+    _pinch_end(ev)
 })
 canvas.addEventListener('touchcancel', (ev) => {
     _drag_active = false
     _drag_last_cell = null
     _joy_end(ev)
+    _pinch_end(ev)
 })
 canvas.addEventListener('touchmove', (ev) => {
     if (!ev.touches || !ev.touches.length) return
+    if (pinch && ev.touches.length >= 2) {
+        const d = _pinch_dist(ev)
+        if (pinch.dist > 0 && d > 0) zoom_tile_css *= d / pinch.dist
+        pinch.dist = d
+        ev.preventDefault()
+        return
+    }
     const handled_joy = _joy_update(ev)
     if (_drag_active) {
         const t = ev.touches[0]
