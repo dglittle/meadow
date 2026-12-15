@@ -24,6 +24,7 @@ server's home room".
       "lib":   { "grass": { "src": "<GLSL>", "kind": "base" }, ... },
       "north": LINK, "east": LINK, "south": LINK, "west": LINK,   // or null
       "spawn": [5, 6],               // optional: where a visitor arriving by address stands
+      "sandbox": true, "resets_at": <ms>,   // optional: set by a server on its sandbox room
       "owner": "<pubkey>", "access": "open",                      // see section 5
       "users": { "<pubkey>": { "pos": { "x": 5.5, "y": 6.5, "t": <ms> }, ... } }
     }
@@ -78,13 +79,23 @@ https can only reach https servers (browsers block the mix), except
 
 **`GET <comm>/stream`** is a server-sent event stream. Each event is JSON:
 
-    { "op": "hello", "sid": "s_abc", "home": "meadow" }    // first; home is optional
+    { "op": "hello", "sid": "s_abc", "home": "meadow" }    // first; see below
     { "op": "snapshot", "key": "meadow", "shelf": [value, version] }
     { "op": "change",   "key": "meadow", "change": [value, version] }
     { "op": "reject",   "key": "meadow", "why": "...", "shelf": [value, version] }
 
 A snapshot of `[null, null]` means there is no such room. On `reject`, replace
-your local copy of that room with the shelf given.
+your local copy of that room with the shelf given. `{ "op": "gone", "key": ... }`
+means the server removed the room: drop your copy.
+
+`hello` may carry what the server offers, all optional: `home` (the room for
+an address with no room name), `sandbox` (a room anyone may change, which the
+server wipes on a timer), `room_days` and `empty_room_hours` (how long rooms
+made by visitors are kept: see SECURITY.md), `conjure` (it runs the AI shader
+daemon).
+
+A change may bundle several edits: servers merge what happened in a room
+since they last sent, and send that as one change.
 
 **`POST <comm>`** with body `{ "sid": "s_abc", "msgs": [MSG, ...] }`:
 
@@ -114,8 +125,10 @@ minutes off. So a signature works on one server, in one room, for a short
 while, and a server cannot replay your writes somewhere else.
 
 What a server accepts is its own business. The reference server's rules:
-anyone may write their own `users[<their pubkey>]` record; a room with no
-owner can be claimed by setting `owner` to your key; `access` is `open`
+anyone may write their own `users[<their pubkey>]` record; writing to a name
+that is free makes a room (the reference viewer makes it with `owner` = you
+and `access: "owner"`); a room with no owner can be claimed by setting `owner`
+to your key; `access` is `open`
 (anyone edits), `owner` (only the owner) or `capture` (tiles and edges can be
 taken and are then locked for `capture_secs`).
 

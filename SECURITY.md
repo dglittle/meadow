@@ -43,6 +43,10 @@ Every one is an environment variable. Defaults suit a small machine.
 | `MAX_USER_RECORD_KB` | 32 | one visitor's record (position, avatar shader) |
 | `MAX_ROOM_N` | 32 | a room's side, in tiles |
 | `MAX_SIG_AGE_SECS` | 600 | how old a signed write may be |
+| `ROOM_EXPIRE_DAYS` | 30 | a visitor-made room with no visitor for this long is removed (0 = never) |
+| `EMPTY_ROOM_EXPIRE_HOURS` | 24 | a visitor-made room nobody ever built in is removed after this (0 = never) |
+| `SANDBOX_ROOM` | `sandbox` | name of the open room that is wiped on a timer (empty = none) |
+| `SANDBOX_RESET_MINS` | 60 | how often the sandbox is wiped, if anyone touched it |
 | `MAX_SENDS_PER_SEC` | off | how often a room's changes go out to its listeners (see below) |
 
 Switches: `ALLOW_UNSIGNED=1`, `ALLOW_LEGACY_SIG=1`, `TRUST_PROXY=1` (take the
@@ -117,9 +121,16 @@ Identity:
 
 - **Open rooms can be vandalised.** `access: open` means anyone with a key
   may change anything. That is the point of them, but there is no undo, no
-  history and no ban list. Claim rooms you care about and set them to `owner`
-  or `capture`. Rate limits are per address, and keys cost nothing to make,
+  history and no ban list. The reference setup contains this: rooms made in
+  the viewer start as `owner` (only their maker edits), and the one room meant
+  for everybody, the sandbox, is wiped on a timer. Whatever is drawn or
+  written there is public for up to an hour, and nothing filters it. Rate limits are per address, and keys cost nothing to make,
   so limits slow a vandal and do not stop one.
+- **Room names can be squatted.** Ten new rooms per address per hour, 200 in
+  all. Rooms nobody builds in go after a day and unvisited ones after 30
+  days, which frees names again, but for a while a busy day can use them up.
+  Rooms that existed before expiry was added (December 2026) have no creation
+  record and are never removed.
 - **A room can be filled.** Deleted keys leave a version entry behind, and
   those count toward `MAX_ROOM_KB`. Someone allowed to write to a room can
   fill it until it accepts nothing more. Only the server's owner can fix that

@@ -12,7 +12,8 @@
          pointer-events: none; text-shadow: 0 0 4px #000; }
   #help { position: fixed; bottom: 8px; left: 10px; font-size: 12px; opacity: .6;
           text-shadow: 0 0 4px #000; }
-  #editor { position: fixed; top: 40px; right: 10px; width: 460px;
+  #editor { position: fixed; top: 40px; right: 10px; width: min(460px, calc(100vw - 20px));
+            box-sizing: border-box;
             background: rgba(0,0,0,.85); border: 1px solid #555; padding: 8px;
             font-family: ui-monospace, Menlo, monospace; font-size: 12px;
             display: none; z-index: 20; }
@@ -116,7 +117,7 @@
 
   /* toast: access-control rejections and other transient notices */
   /* address bar: the room you are in is a URL */
-  #nav { position: fixed; top: 6px; left: 10px; right: 84px; display: flex; gap: 4px;
+  #nav { position: fixed; top: 6px; left: 10px; right: 270px; display: flex; gap: 4px;
          z-index: 21; align-items: center; max-width: 720px; }
   #nav input { flex: 1; min-width: 0; background: rgba(12,14,18,.85); color: #dde;
                border: 1px solid #456; border-radius: 12px; padding: 4px 12px;
@@ -130,7 +131,60 @@
                 color: #9ab; font: 13px ui-monospace, Menlo, monospace; text-align: center;
                 pointer-events: none; text-shadow: 0 0 6px #000; z-index: 5;
                 white-space: pre-line; }
-  @media (pointer: coarse) { #nav { right: 104px; } #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
+  @media (pointer: coarse) { #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
+
+  /* the three things you can do, top right */
+  #tools { position: fixed; top: 8px; right: 10px; display: flex; gap: 6px; z-index: 21; }
+  #tools button { padding: 4px 10px; background: rgba(20,20,20,.8); color: #ccc;
+                  border: 1px solid #555; font: 12px ui-monospace, Menlo, monospace;
+                  cursor: pointer; border-radius: 3px; white-space: nowrap; }
+  #tools button:hover { background: rgba(40,40,40,.9); }
+  #tools #wedit_toggle { position: static; }
+  @media (pointer: coarse) { #tools button { padding: 10px 14px; font-size: 14px; } }
+  /* narrow screens: address bar gets the whole top row, tools go under it */
+  @media (max-width: 760px) {
+    #nav { right: 10px; }
+    #tools { top: 50px; }
+    #hud { top: 96px; }
+    #help { display: none; }
+    #editor, #keypanel { top: 92px; }
+  }
+
+  /* first-visit card */
+  #welcome { position: fixed; left: 50%; bottom: 34px; transform: translateX(-50%);
+             width: min(430px, calc(100vw - 24px)); box-sizing: border-box;
+             background: rgba(10,14,20,.95); border: 1px solid #456; border-radius: 10px;
+             padding: 12px 16px; color: #cde; z-index: 18; display: none;
+             font: 13px/1.55 ui-monospace, Menlo, monospace; }
+  #welcome.show { display: block; }
+  /* touches pass through the card to the world (so a drag still walks); only its buttons catch them */
+  #welcome { pointer-events: none; }
+  #welcome button { pointer-events: auto; }
+  #welcome b { color: #fff; }
+  #welcome ul { margin: 6px 0 10px; padding-left: 18px; }
+  #welcome button { background: #2a4a8a; color: #fff; border: 1px solid #567; padding: 5px 12px;
+                    cursor: pointer; font: inherit; border-radius: 4px; margin-right: 6px; }
+  #welcome button.plain { background: #333; border-color: #555; color: #ddd; }
+  @media (pointer: coarse) { #welcome button { padding: 9px 14px; } }
+
+  /* "no room here: make it" */
+  #nav_create { position: fixed; top: calc(50% + 34px); left: 50%; transform: translateX(-50%);
+                z-index: 6; display: none; background: #2a4a8a; color: #fff; border: 1px solid #567;
+                padding: 7px 16px; cursor: pointer; border-radius: 4px;
+                font: 13px ui-monospace, Menlo, monospace; }
+  #nav_create.show { display: block; }
+
+  /* the shader editor's extra row when writing a tile */
+  #editor .meta { display: none; gap: 10px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  #editor.tile .meta { display: flex; }
+  #editor .meta input[type=text] { background: #111; color: #ddd; border: 1px solid #333;
+                                   padding: 3px 6px; font: inherit; width: 130px; }
+  #editor.tile #editor_random, #editor.tile #editor_clear { display: none; }
+  .swatch { position: relative; }
+  .swatch .src_btn { position: absolute; top: 2px; right: 2px; background: rgba(0,0,0,.75); color: #9cf;
+                     border: 1px solid #456; border-radius: 3px; font: 10px ui-monospace, Menlo, monospace;
+                     padding: 1px 4px; cursor: pointer; }
+  .swatch .src_btn:hover { background: #2a4a8a; color: #fff; }
 
   /* key panel: export / import your identity */
   #keypanel { position: fixed; top: 40px; left: 10px; width: min(440px, calc(100vw - 20px));
@@ -187,9 +241,24 @@
 </div>
 <div id="nav_status"></div>
 <div id="hud"></div>
-<div id="help">arrow keys / WASD, drag, or tap a spot to walk · scroll or pinch zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
+<div id="help">arrow keys / WASD, drag, or tap a spot to walk · scroll or pinch zooms</div>
 
-<button id="wedit_toggle" title="toggle edit mode (e)">✎ edit</button>
+<div id="tools">
+  <button id="avatar_btn" title="change how you look: your avatar is a shader (~)">🙂 avatar</button>
+  <button id="newroom_btn" title="make a room of your own">＋ room</button>
+  <button id="wedit_toggle" title="build: change tiles and edges (e)">✎ edit</button>
+</div>
+<button id="nav_create"></button>
+<div id="welcome">
+  <div><b>Meadow</b>: a shared world where every tile is a little program (a shader) and every room has an address.</div>
+  <ul>
+    <li><b>Walk</b>: arrow keys, drag, or tap a spot. Rooms continue past every edge.</li>
+    <li><b>🙂 avatar</b>: change how you look by editing your shader.</li>
+    <li><b>＋ room</b>: make a room that is yours, then <b>✎ edit</b> to build in it.</li>
+  </ul>
+  <button id="welcome_sandbox" style="display:none">try the sandbox</button>
+  <button id="welcome_ok" class="plain">got it</button>
+</div>
 <div id="room_panel"></div>
 <div id="toast"></div>
 
@@ -230,7 +299,12 @@
 </div>
 
 <div id="editor">
-  <div style="margin-bottom:6px">define <code>vec4 user_main(vec2 uv)</code> (and any helpers). uniforms: <code>u_time</code>, <code>u_resolution</code>. seam clipping is handled for you.</div>
+  <div id="editor_title" style="margin-bottom:6px;color:#fff"></div>
+  <div class="meta">
+    <label>name <input type="text" id="editor_name" spellcheck="false" autocapitalize="off" maxlength="32"></label>
+    <label id="editor_solid_wrap"><input type="checkbox" id="editor_solid"> solid (can't be walked on)</label>
+  </div>
+  <div style="margin-bottom:6px">define <code>vec4 user_main(vec2 uv)</code> (and any helpers). <code>uv</code> runs 0..1. uniforms: <code>u_time</code>, <code>u_tile</code>, <code>u_resolution</code>.</div>
   <textarea id="editor_src" spellcheck="false"></textarea>
   <div class="row">
     <button id="editor_apply">apply (⌘↵)</button>
@@ -354,6 +428,11 @@ class Server {
             // Optional: the server's front-door room, used when an address
             // names a server but no room.
             if (typeof msg.home === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(msg.home)) this.home = msg.home
+            // optional things this server offers
+            this.sandbox = (typeof msg.sandbox === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(msg.sandbox)) ? msg.sandbox : null
+            this.conjure = msg.conjure === true
+            this.room_days = typeof msg.room_days === 'number' ? msg.room_days : 0
+            this.empty_room_hours = typeof msg.empty_room_hours === 'number' ? msg.empty_room_hours : 0
             if (typeof on_server_hello === 'function') on_server_hello(this)
             // (re-)subscribe to everything we care about
             const all = [...this.subs, ...this.pending_subs]
@@ -370,7 +449,14 @@ class Server {
             // created) at a bumped version — leaving us dark and deaf to
             // every later broadcast. Bit us on phone room-creation.
             this._room(msg.key).answered = true
-            if (!msg.shelf || (msg.shelf[0] == null && msg.shelf[1] == null)) return
+            if (!msg.shelf || (msg.shelf[0] == null && msg.shelf[1] == null)) {
+                // ...but a copy we were holding from an earlier visit is
+                // stale if the server no longer has the room (it expired):
+                // drop it, unless we made the room ourselves a moment ago.
+                const r0 = this._room(msg.key)
+                if (r0.shelf[0] && !(r0.made_at && Date.now() - r0.made_at < 15000)) { r0.shelf[0] = null; r0.shelf[1] = null }
+                return
+            }
             const r = this._room(msg.key)
             try { shelf_merge(r.shelf, msg.shelf) } catch (e) { console.warn('bad snapshot', msg.key, e) }
             room_sanitize(r)
@@ -380,6 +466,14 @@ class Server {
             const r = this._room(msg.key)
             try { shelf_merge(r.shelf, msg.change) } catch (e) { console.warn('bad change', msg.key, e) }
             room_sanitize(r)
+            return
+        }
+        if (msg.op === 'gone') {
+            // the server removed the room (it expired): forget our copy
+            const r = this._room(msg.key)
+            r.shelf[0] = null; r.shelf[1] = null
+            r.answered = true
+            this.subs.delete(msg.key)
             return
         }
         if (msg.op === 'reject') {
@@ -567,6 +661,42 @@ function room_get(comm_url, key) {
     return server_get(comm_url).subscribe(key)
 }
 
+// Stop watching rooms we have walked away from. We need the room we are in,
+// the rooms on its four sides, and the rooms on THEIR sides (the corners);
+// everything else is dropped after a short grace, so a walk across the world
+// does not leave a trail of subscriptions (each one costs the server a copy
+// of every change in that room). Our cached copy stays, and is brought up to
+// date by a fresh snapshot if we come back.
+const _room_last_needed = new Map() // "<comm>#<key>" -> ms
+function prune_subscriptions() {
+    const now = Date.now()
+    const need = (r) => { if (r) _room_last_needed.set(r.comm_url + '#' + r.key, now) }
+    const peek = (r, dir) => { // like neighbor(), but never subscribes
+        const v = r && r.shelf[0]
+        const ref = v && parse_neighbor(v[dir], r)
+        const srv = ref && ref.comm_url && servers.get(ref.comm_url)
+        return (srv && ref.key && srv.rooms.get(ref.key)) || null
+    }
+    const srv0 = servers.get(current_comm_url)
+    const cur = srv0 && srv0.rooms.get(current_room_key)
+    need(cur)
+    for (const d of ['north', 'east', 'south', 'west']) {
+        const nb = peek(cur, d)
+        need(nb)
+        for (const d2 of ['north', 'east', 'south', 'west']) need(peek(nb, d2))
+    }
+    if (srv0 && srv0.conjure) need(srv0.rooms.get('ai'))
+    for (const srv of servers.values()) {
+        for (const key of [...srv.subs]) {
+            const id = srv.comm_url + '#' + key
+            const t = _room_last_needed.get(id)
+            if (t === undefined) { _room_last_needed.set(id, now); continue } // just subscribed: give it the grace
+            if (now - t > 15000) { srv.unsubscribe(key); _room_last_needed.delete(id) }
+        }
+    }
+}
+setInterval(prune_subscriptions, 3000)
+
 // neighbor lookup: returns Room or null. Lazy-subscribes on first reference.
 function neighbor(r, dir) {
     const v = r.shelf[0]
@@ -720,12 +850,12 @@ async function sign_str(s) {
 
 // ---------- toast (transient notices: access rejections etc.) ----------
 let _toast_timer = null
-function show_toast(text) {
+function show_toast(text, ms) {
     const el = document.getElementById('toast')
     el.textContent = text
     el.classList.add('show')
     clearTimeout(_toast_timer)
-    _toast_timer = setTimeout(() => el.classList.remove('show'), 3500)
+    _toast_timer = setTimeout(() => el.classList.remove('show'), ms || 3500)
 }
 function esc_html(s) {
     return String(s).replace(/[&<>"']/g, c =>
@@ -806,6 +936,13 @@ let spawn_pending = !!_start_ref.key
 let player = { x: 5.5, y: 6.5 } // tile coordinates within current room
 function current_room() { return room_get(current_comm_url, current_room_key) }
 
+// The last real room we stood in before travelling by address: a new room
+// made at an empty address links back to it.
+let came_from = null
+// The last room we saw with content: the template (shader library, size)
+// for a room made from an empty address.
+let last_room_v = null
+
 function on_server_hello(srv) {
     if (home_pending && srv.comm_url === current_comm_url) {
         home_pending = false
@@ -824,6 +961,7 @@ function go_to(ref, push) {
     const srv = server_get(ref.comm_url)
     const key = ref.key || srv.home || DEFAULT_HOME_KEY
     if (ref.comm_url === current_comm_url && key === current_room_key) return
+    if (current_room().shelf[0]) came_from = { comm_url: current_comm_url, key: current_room_key }
     current_comm_url = ref.comm_url
     current_room_key = key
     home_pending = !ref.key && !srv.home && !srv.sid
@@ -873,7 +1011,18 @@ function update_nav_status() {
                                        : 'loading ' + current_room_key + ' …'
     }
     if (nav_status.textContent !== text) nav_status.textContent = text
+    // an empty address on a server we can reach: offer to make the room
+    const can_make = !!(srv && srv.sid && room && room.answered && !room.shelf[0]
+        && /^[a-z0-9_-]{1,32}$/.test(current_room_key))
+    if (can_make !== nav_create.classList.contains('show')) {
+        nav_create.classList.toggle('show', can_make)
+        if (can_make) nav_create.textContent = '＋ make "' + current_room_key + '", as your room'
+    }
 }
+const nav_create = document.getElementById('nav_create')
+nav_create.addEventListener('click', () => {
+    make_room(current_comm_url, current_room_key, { from: came_from })
+})
 document.getElementById('nav').addEventListener('submit', (e) => {
     e.preventDefault()
     const ref = parse_room_url(nav_url.value, current_comm_url)
@@ -2720,15 +2869,100 @@ editor_src.value = random_avatar_source()
     // call once we've loaded the room shelf.
 }
 
+// The editor writes one of two things: your avatar's shader, or a tile shader
+// for the room's library (editor_mode.tile = { slot, id } while doing that).
+let editor_mode = { tile: null }
+let avatar_src_stash = null
+const editor_title = document.getElementById('editor_title')
+const editor_name = document.getElementById('editor_name')
+const editor_solid = document.getElementById('editor_solid')
+const TILE_TEMPLATE = {
+    base: `// A ground tile. uv runs 0..1 across it.
+// u_time = seconds. u_tile = this tile's (x, y) in the world, so
+// uv + u_tile is continuous from one tile to the next.
+vec4 user_main(vec2 uv) {
+    vec2 p = uv + u_tile;
+    float wave = 0.5 + 0.5 * sin(p.x * 6.0 + p.y * 4.0 + u_time * 2.0);
+    vec3 col = mix(vec3(0.10, 0.30, 0.60), vec3(0.30, 0.80, 0.90), wave);
+    return vec4(col, 1.0);
+}`,
+    overlay: `// Something standing on a tile. uv runs 0..1 across it.
+// Return alpha 0 where the ground should show through.
+vec4 user_main(vec2 uv) {
+    float d = length(uv - 0.5);
+    float glow = 0.5 + 0.5 * sin(u_time * 3.0);
+    float a = smoothstep(0.32, 0.28, d);
+    return vec4(mix(vec3(1.0, 0.6, 0.1), vec3(1.0, 1.0, 0.6), glow), a);
+}`,
+}
+function editor_show_mode() {
+    const t = editor_mode.tile
+    editor.classList.toggle('tile', !!t)
+    if (!t) { editor_title.textContent = 'Your avatar: this shader is how others see you'; return }
+    editor_title.textContent = t.id ? 'Tile shader "' + t.id + '" (changes every tile that uses it)'
+                                    : 'A new ' + (t.slot === 'overlay' ? 'overlay' : 'ground') + ' shader for this room'
+    document.getElementById('editor_solid_wrap').style.display = t.slot === 'overlay' ? 'none' : ''
+}
 function open_editor() {
+    if (editor_mode.tile) leave_tile_mode()
+    editor_show_mode()
     editor.classList.add('open')
     editor_src.focus()
     editor_src.select()
 }
+function leave_tile_mode() {
+    editor_mode.tile = null
+    if (avatar_src_stash != null) { editor_src.value = avatar_src_stash; avatar_src_stash = null }
+    editor_err.textContent = ''
+}
+// Write a new tile shader, or see/edit one from the room's library, for the
+// tile picked in ✎ edit.
+function open_tile_editor(slot, id) {
+    const v = current_room().shelf[0]
+    if (!v) return
+    if (!editor_mode.tile) avatar_src_stash = editor_src.value
+    editor_mode.tile = { slot, id }
+    const entry = id && v.lib && v.lib[id]
+    editor_src.value = entry && typeof entry.src === 'string' ? entry.src : TILE_TEMPLATE[slot]
+    editor_name.value = id || ''
+    editor_name.disabled = !!id
+    editor_solid.checked = !!(entry && entry.walkable === false)
+    editor_err.textContent = ''
+    editor_show_mode()
+    editor.classList.add('open')
+    if (id) editor_src.focus(); else editor_name.focus()
+}
 function close_editor() {
     editor.classList.remove('open')
+    if (editor_mode.tile) { leave_tile_mode(); editor_show_mode() }
+}
+function apply_tile_editor() {
+    const t = editor_mode.tile
+    const cur = current_room()
+    const v = cur.shelf[0]
+    if (!v) return
+    const id = (t.id || editor_name.value.trim().toLowerCase())
+    if (!/^[a-z0-9_-]{1,32}$/.test(id)) { editor_err.textContent = 'give it a name: letters, numbers, - and _'; return }
+    if (!t.id && v.lib && v.lib[id]) { editor_err.textContent = 'this room already has a shader called "' + id + '"'; return }
+    const src = editor_src.value
+    if (src.length > 60000) { editor_err.textContent = 'too long (60,000 characters at most)'; return }
+    const prog = get_program(src)
+    if (!prog.ok) { editor_err.textContent = prog.error || 'compile failed'; return }
+    const entry = { src, kind: t.slot === 'overlay' ? 'overlay' : 'base' }
+    if (t.slot !== 'overlay') entry.walkable = editor_solid.checked ? false : null
+    const patch = { lib: { [id]: entry } }
+    // and put it on the tile being edited
+    if (wedit_pick_xy) {
+        const xy = wedit_pick_xy[0] + ',' + wedit_pick_xy[1]
+        patch.tiles = { [xy]: t.slot === 'overlay' ? { overlay: { src_id: id } } : { base: { src_id: id } } }
+    }
+    const change = shelf_merge(cur.shelf, patch)
+    if (change) server_get(cur.comm_url).merge(cur.key, change)
+    close_editor()
+    if (wedit_open) wedit_set_mode('tile')
 }
 function apply_editor() {
+    if (editor_mode.tile) return apply_tile_editor()
     if (!me_pubkey) return
     const src = editor_src.value
     // try compiling first; if it fails, show the error and don't broadcast
@@ -2749,6 +2983,43 @@ function apply_editor() {
     }
     close_editor()
 }
+document.getElementById('avatar_btn').addEventListener('click', () => {
+    if (editor.classList.contains('open') && !editor_mode.tile) close_editor()
+    else open_editor()
+})
+editor_name.addEventListener('keydown', e => e.stopPropagation())
+
+// ---------- first-visit card ----------
+{
+    const w = document.getElementById('welcome')
+    const sb = document.getElementById('welcome_sandbox')
+    let seen = false
+    try { seen = !!localStorage.getItem('meadow_welcome_v1') } catch (e) {}
+    const done = () => { w.classList.remove('show'); try { localStorage.setItem('meadow_welcome_v1', '1') } catch (e) {} }
+    if (!seen) w.classList.add('show')
+    document.getElementById('welcome_ok').addEventListener('click', done)
+    // it has done its job once you have walked a little
+    if (!seen) {
+        let from = null
+        const t2 = setInterval(() => {
+            if (!w.classList.contains('show')) return clearInterval(t2)
+            if (!current_room().shelf[0]) return
+            if (!from) from = { x: player.x, y: player.y, key: current_room_key }
+            if (from.key !== current_room_key || Math.hypot(player.x - from.x, player.y - from.y) > 3) { done(); clearInterval(t2) }
+        }, 400)
+    }
+    sb.addEventListener('click', () => {
+        const srv = servers.get(current_comm_url)
+        if (srv && srv.sandbox) go_to({ comm_url: current_comm_url, key: srv.sandbox }, true)
+        done()
+    })
+    // the sandbox button appears once the server says it has one
+    const t = setInterval(() => {
+        const srv = servers.get(current_comm_url)
+        if (srv && srv.sid) { if (srv.sandbox) sb.style.display = ''; clearInterval(t) }
+    }, 300)
+}
+
 function clear_editor() {
     if (!me_pubkey) return
     my_avatar_frag = null
@@ -3207,15 +3478,22 @@ function wedit_build_pick_tile_grids() {
     // ✨ conjure first (the hero feature — always visible without scrolling),
     // then in-flight conjures as pulsing "under construction" placeholders,
     // then the library.
-    pick_base_grid.appendChild(wedit_swatch_conjure('base'))
-    pick_overlay_grid.appendChild(wedit_swatch_conjure('overlay'))
-    for (const j of wedit_room_jobs()) {
+    // ＋ write a shader: the real thing, by hand
+    pick_base_grid.appendChild(wedit_swatch_write('base'))
+    pick_overlay_grid.appendChild(wedit_swatch_write('overlay'))
+    const offers_conjure = !!(servers.get(cur.comm_url) || {}).conjure
+    if (offers_conjure) {
+        pick_base_grid.appendChild(wedit_swatch_conjure('base'))
+        pick_overlay_grid.appendChild(wedit_swatch_conjure('overlay'))
+    }
+    for (const j of (offers_conjure ? wedit_room_jobs() : [])) {
         if (j.status !== 'pending' && j.status !== 'working') continue
         const grid = j.kind === 'overlay' ? pick_overlay_grid : pick_base_grid
         grid.appendChild(wedit_swatch_construction(j))
     }
     for (const id of bases) {
         const sw = wedit_swatch(id, id === cur_base_id)
+        sw.appendChild(wedit_src_button('base', id))
         sw.addEventListener('click', () => wedit_apply_base(id))
         wedit_render_swatch_canvas(sw.querySelector('canvas'), v, id)
         pick_base_grid.appendChild(sw)
@@ -3228,12 +3506,36 @@ function wedit_build_pick_tile_grids() {
     }
     for (const id of overlays) {
         const sw = wedit_swatch(id, id === cur_overlay_id)
+        sw.appendChild(wedit_src_button('overlay', id))
         sw.addEventListener('click', () => wedit_apply_overlay(id))
         wedit_render_swatch_canvas(sw.querySelector('canvas'), v, id)
         pick_overlay_grid.appendChild(sw)
     }
     _pick_tile_fingerprint = wedit_pick_fingerprint()
-    wedit_update_jobs_line()
+    if (offers_conjure) wedit_update_jobs_line()
+    else document.getElementById('pick_tile_jobs').textContent = ''
+}
+// a "</>" corner button on a swatch: read or change that shader's source
+function wedit_src_button(slot, id) {
+    const b = document.createElement('button')
+    b.className = 'src_btn'; b.textContent = '</>'; b.title = 'see or edit this shader\'s code'
+    b.addEventListener('click', (e) => { e.stopPropagation(); open_tile_editor(slot, id) })
+    return b
+}
+function wedit_swatch_write(slot) {
+    const sw = document.createElement('div')
+    sw.className = 'swatch'
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = '#101820'; ctx.fillRect(0, 0, 64, 64)
+    ctx.strokeStyle = '#345'; ctx.strokeRect(3, 3, 58, 58)
+    ctx.fillStyle = '#5af'; ctx.font = '20px monospace'
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+    ctx.fillText('</>', 32, 32)
+    const lbl = document.createElement('div'); lbl.className = 'name'; lbl.textContent = 'write one…'
+    sw.appendChild(c); sw.appendChild(lbl)
+    sw.addEventListener('click', () => open_tile_editor(slot, null))
+    return sw
 }
 
 // ── conjure (AI shader generation) ──────────────────────────────────────
@@ -3241,6 +3543,8 @@ let _pick_tile_fingerprint = ''
 
 // Recent conjure jobs for the current room, newest first.
 function wedit_room_jobs() {
+    // (only servers that offer conjure have an 'ai' room worth watching)
+    if (!(servers.get(current_comm_url) || {}).conjure) return []
     const ai = room_get(current_comm_url, 'ai')
     const jobs = (ai.shelf[0] && ai.shelf[0].jobs) || {}
     const now = Date.now()
@@ -3308,6 +3612,7 @@ function wedit_conjure(kind) {
 // Status line under the pickers: this room's recent conjure jobs, plus a
 // capture-lock readout for the picked tile (capture rooms).
 function wedit_update_jobs_line() {
+    if (!(servers.get(current_comm_url) || {}).conjure) return
     const el = document.getElementById('pick_tile_jobs')
     if (!el) return
     const ai = room_get(current_comm_url, 'ai')
@@ -3487,23 +3792,32 @@ function wedit_link_by_address() {
 // the picker/conjure work there), claim it as yours, and link it as the
 // chosen cardinal neighbor — with a back-link so you can walk home.
 const _OPPOSITE_DIR = { north: 'south', south: 'north', east: 'west', west: 'east' }
-function wedit_create_room() {
-    const name = window.prompt('Name for the new room (letters/numbers/dashes):')
-    if (!name) return
-    const key = name.trim().toLowerCase()
+function ask_room_name() {
+    const name = window.prompt('Name for your new room (letters, numbers, dashes):')
+    if (!name) return null
+    const key = name.trim().toLowerCase().replace(/\s+/g, '-')
     if (!/^[a-z0-9_-]{1,32}$/.test(key)) {
         show_toast('room names: letters, numbers, - and _ (max 32)')
-        return
+        return null
     }
-    const cur = current_room()
-    const cur_v = cur.shelf[0] || {}
-    const srv = server_get(cur.comm_url)
+    return key
+}
+// Make a room on a server: seeded with grass and a copy of the shader library
+// of the room we came from, owned by us, and editable only by us (the owner
+// can open it up in ✎ edit). opts.from = the room it should link back to;
+// opts.back_dir = which of its edges does that (default south). Returns true
+// if the room was made (optimistically: the server may still refuse).
+function make_room(comm_url, key, opts) {
+    opts = opts || {}
+    if (!me_pubkey || !my_privkey) { show_toast('this browser could not make a key, so it cannot own a room'); return false }
+    const srv = server_get(comm_url)
     const existing = srv.rooms.get(key)
-    if (existing && existing.shelf[0]) { show_toast('room "' + key + '" already exists'); return }
-    const lib = cur_v.lib ? structuredClone(cur_v.lib) : {}
+    if (existing && existing.shelf[0]) { show_toast('there is already a room called "' + key + '"'); return false }
+    const tpl = current_room().shelf[0] || last_room_v || {}
+    const lib = tpl.lib ? structuredClone(tpl.lib) : {}
     const fill_id = lib.grass ? 'grass'
         : Object.keys(lib).find(id => (lib[id].kind || 'base') !== 'overlay')
-    const N = cur_v.N || 10
+    const N = tpl.N || 10
     const tiles = {}
     for (let y = 0; y < N; y++)
         for (let x = 0; x < N; x++)
@@ -3511,24 +3825,45 @@ function wedit_create_room() {
                                          : { base: { color: '#224422' } }
     // (no `users` key here — the signed-scope check rejects empty user
     // sets, and user records appear on their own once someone stands here)
-    const init = { N, tiles, lib, comm: cur_v.comm || '/comm' }
-    // back-link so walking in isn't one-way
-    init[_OPPOSITE_DIR[wedit_pick_dir] || 'south'] = current_room_key
-    // claim on creation — this is the "your own place" flow
-    if (me_pubkey && my_privkey) init.owner = me_pubkey
-    const room = room_get(cur.comm_url, key)
+    const init = { N, tiles, lib, owner: me_pubkey, access: 'owner' }
+    // a way back, so the new room is not a dead end
+    const from = opts.from
+    if (from && from.key) init[opts.back_dir || 'south'] =
+        from.comm_url === comm_url ? from.key : room_url(from.comm_url, from.key)
+    const room = room_get(comm_url, key)
+    room.made_at = Date.now()
     const change = shelf_merge(room.shelf, init)
     if (change) srv.merge(key, change)
+    let note = '🏡 "' + key + '" is yours. ✎ edit to build.'
+    if (srv.empty_room_hours) note += ' (Left untouched, it is removed after ' + srv.empty_room_hours + ' h.)'
+    show_toast(note, 7000)
+    return true
+}
+// ✎ edit → an edge → "new room…": make a room and hang it on that edge.
+function wedit_create_room() {
+    const key = ask_room_name()
+    if (!key) return
+    const cur = current_room()
+    const cur_v = cur.shelf[0] || {}
+    const here = { comm_url: cur.comm_url, key: cur.key }
+    if (!make_room(cur.comm_url, key, { from: here, back_dir: _OPPOSITE_DIR[wedit_pick_dir] })) return
     // Link it to this room's edge only if we may edit this room (otherwise the
     // server would just refuse, with a confusing message).
     const locked = cur_v.owner && cur_v.owner !== me_pubkey && (cur_v.access || 'open') === 'owner'
     if (!locked) wedit_apply_neighbor(key)
-    // Go to the new room. (Linking it to the edge of this room only works if
-    // we may edit this room; the new room links back here either way.)
     wedit_set_open(false)
     go_to({ comm_url: cur.comm_url, key }, true)
-    show_toast('🏡 "' + key + '" created' + (init.owner ? ' and claimed as yours' : '') + '. ✎ edit to build')
 }
+// ＋ room (top right): make a room on the server we are on, and go there.
+document.getElementById('newroom_btn').addEventListener('click', () => {
+    const key = ask_room_name()
+    if (!key) return
+    const cur = current_room()
+    const here = cur.shelf[0] ? { comm_url: cur.comm_url, key: cur.key } : came_from
+    if (!make_room(current_comm_url, key, { from: here })) return
+    wedit_set_open(false)
+    go_to({ comm_url: current_comm_url, key }, true)
+})
 
 // ── room panel: claim / access controls (world-edit tile mode) ──────────
 const room_panel = document.getElementById('room_panel')
@@ -4456,17 +4791,23 @@ function tick() {
     sync_address()
     update_nav_status()
     const v = cur2.shelf[0]
-    document.getElementById('hud').textContent =
-        `${fps_text}  ` +
-        `room: ${current_room_key}  ` +
-        `pos: ${player.x.toFixed(2)}, ${player.y.toFixed(2)}  ` +
-        `you: ${me_pubkey ? me_pubkey.slice(0, 8) : '…'}${my_privkey ? ' 🔑' : ''}` +
-        (v && v.users ? `  others: ${Object.entries(v.users).filter(([k, u2]) =>
-            k !== me_pubkey && u2 && u2.pos && u2.pos.t && (Date.now() - u2.pos.t < 8000)
-        ).length}` : '')
+    if (v) last_room_v = v
+    {
+        const others = (v && v.users) ? Object.entries(v.users).filter(([k, u2]) =>
+            k !== me_pubkey && !k.startsWith('game:') && u2 && u2.pos && u2.pos.t && (Date.now() - u2.pos.t < 8000)).length : 0
+        let hud = v ? (others ? others + (others === 1 ? ' other here' : ' others here') : 'nobody else here') : ''
+        if (v && v.sandbox === true) {
+            const mins = typeof v.resets_at === 'number' ? Math.max(0, Math.ceil((v.resets_at - Date.now()) / 60000)) : null
+            hud += '  ·  sandbox: anyone can change anything' + (mins != null && mins < 100000 ? ', wiped in ' + mins + ' min' : '')
+        }
+        if (DEBUG_HUD) hud = `${fps_text}  pos: ${player.x.toFixed(2)}, ${player.y.toFixed(2)}  you: ${me_pubkey ? me_pubkey.slice(0, 8) : '…'}${my_privkey ? ' 🔑' : ''}  ` + hud
+        const el = document.getElementById('hud')
+        if (el.textContent !== hud) el.textContent = hud
+    }
 
     requestAnimationFrame(tick)
 }
+const DEBUG_HUD = new URLSearchParams(location.search).has('debug')
 let fps_ema = 60, fps_last_update = 0, fps_text = '— fps'
 
 // Adaptive post rate: fast (~30ms) posts are allowed ONLY when something

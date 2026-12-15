@@ -18,6 +18,7 @@
 //   { sid: '<assigned>', op: 'hello', home: '<room key>' }   (first event after connect)
 //   { key, op: 'snapshot', shelf: [val, ver] }     (after subscribe)
 //   { key, op: 'change',   change: [val, ver] }    (broadcast)
+//   { key, op: 'gone' }                             (the room was removed)
 //
 // Other endpoints:
 //   GET  /                -> serves index.html
@@ -72,6 +73,20 @@ const ALLOW_LEGACY_SIG = env_on('ALLOW_LEGACY_SIG')
 // fake, so set this on any public server.
 const PUBLIC_URLS = (process.env.PUBLIC_URLS || '').split(',')
     .map(x => x.trim().replace(/\/$/, '')).filter(Boolean)
+// The sandbox: one room anyone may change, put back to a clean state on a
+// timer. Set SANDBOX_ROOM= (empty) to have none.
+const SANDBOX_ROOM = process.env.SANDBOX_ROOM != null ? process.env.SANDBOX_ROOM : 'sandbox'
+const SANDBOX_RESET_MS = env_int('SANDBOX_RESET_MINS', 60) * 60e3
+// Rooms that visitors make do not live forever, or the room limit would fill
+// with abandoned ones. A room nobody ever built in goes after
+// EMPTY_ROOM_EXPIRE_HOURS; any other goes after ROOM_EXPIRE_DAYS without a
+// visitor. 0 turns either off. Seed rooms, and rooms that existed before
+// this rule (they have no record of when they were made), never expire.
+const ROOM_EXPIRE_MS = env_int('ROOM_EXPIRE_DAYS', 30) * 86400e3
+const EMPTY_ROOM_EXPIRE_MS = env_int('EMPTY_ROOM_EXPIRE_HOURS', 24) * 3600e3
+// Offer AI-written shaders in the tile picker. Only if gen/daemon.js is
+// running against this server (read the warning at the top of that file).
+const CONJURE = env_on('CONJURE')
 const TRUST_PROXY = env_on('TRUST_PROXY')   // take the client IP from x-forwarded-for
 const LOG_REQUESTS = env_on('LOG_REQUESTS') // one line per request (fills disks; debugging only)
 
@@ -3041,13 +3056,24 @@ async function handle_message(sid, msg, ctx) {
         const touches_world = Object.keys(in_val).some(k => k !== 'users')
         if (room_is_empty(r)) {
             // this write creates the room
+            // (standing somewhere does not make it a room: a viewer with a
+            // stale copy of a removed room would otherwise bring back a husk)
+            if (!touches_world) return reject('no such room')
             if (count_real_rooms() >= LIMITS.rooms) return reject('this server is full (no new rooms)')
             const st = ip_get(ctx.ip)
             st.new_rooms = st.new_rooms.filter(t => Date.now() - t < 3600e3)
             if (st.new_rooms.length >= LIMITS.new_rooms_per_ip_per_hour)
                 return reject('too many new rooms from you this hour')
             st.new_rooms.push(Date.now())
+            r.meta = { created: Date.now(), seen: Date.now(), edited: 0 }
+        } else if (r.meta) {
+            // someone is here, or building: that is what keeps a room alive
+            const now = Date.now()
+            if (touches_world) r.meta.edited = now
+            if (now - r.meta.seen > 3600e3) mark_dirty() // so a visit survives a restart
+            r.meta.seen = now
         }
+        if (touches_world && msg.key === SANDBOX_ROOM) r.sandbox_touched = true
         if (touches_world) {
             if (room_bytes(r) + incoming_bytes > LIMITS.room_bytes) return reject('this room is full')
             if (world_bytes() + incoming_bytes > LIMITS.world_bytes) return reject('this server is full')
@@ -3160,7 +3186,12 @@ const handle_request = async (req, res) => {
         const sid = new_sid()
         const sess = { res, subs: new Set() }
         sessions.set(sid, sess)
-        res.write(`data: ${JSON.stringify({ op: 'hello', sid, home: HOME_ROOM })}\n\n`)
+        res.write(`data: ${JSON.stringify({ op: 'hello', sid, home: HOME_ROOM,
+            sandbox: (SANDBOX_ROOM && valid_key(SANDBOX_ROOM)) ? SANDBOX_ROOM : undefined,
+            conjure: CONJURE || undefined,
+            room_days: ROOM_EXPIRE_MS ? ROOM_EXPIRE_MS / 86400e3 : undefined,
+            empty_room_hours: EMPTY_ROOM_EXPIRE_MS ? EMPTY_ROOM_EXPIRE_MS / 3600e3 : undefined,
+        })}\n\n`)
         // heartbeat to keep proxies / client alive
         const hb = setInterval(() => { try { res.write(`: heartbeat\n\n`) } catch (e) {} }, 20000)
         req.on('close', () => {
@@ -3275,7 +3306,14 @@ function mark_dirty() { world_dirty = true }
 function save_world(reason) {
     try {
         const out = {}
-        for (const [key, room] of rooms) if (!room_is_empty(room)) out[key] = room.shelf
+        const meta = {}
+        for (const [key, room] of rooms) if (!room_is_empty(room)) {
+            out[key] = room.shelf
+            if (room.meta) meta[key] = room.meta
+        }
+        // '$meta' can never be a room key (see valid_key): server-side notes
+        // about rooms that are not part of the rooms themselves
+        out['$meta'] = meta
         const tmp = WORLD_FILE + '.tmp'
         fs.writeFileSync(tmp, JSON.stringify(out))
         fs.renameSync(tmp, WORLD_FILE)
@@ -3291,12 +3329,119 @@ try {
         try { fs.copyFileSync(WORLD_FILE, WORLD_FILE + '.bak') } catch (e) {}
         let n = 0
         for (const [key, shelf] of Object.entries(data)) {
+            if (key === '$meta') continue
             get_room(key).shelf = shelf
             n++
+        }
+        for (const [key, meta] of Object.entries(data['$meta'] || {})) {
+            const r = rooms.get(key)
+            if (r && meta && typeof meta.created === 'number') r.meta = meta
         }
         console.log(`world: loaded ${n} rooms from ${WORLD_FILE} (delete the file to re-seed)`)
     }
 } catch (e) { console.log('world: load FAILED, running on seed:', e.message) }
+
+// ---------- the sandbox ----------
+// A clean sandbox: grass, the home room's shader library to build with, and
+// the home room to the south so there is a way back.
+function sandbox_fresh(now) {
+    const home = rooms.get(HOME_ROOM)
+    const home_v = home && home.shelf[0]
+    const N = 10
+    const lib = structuredClone((home_v && home_v.lib) || WORLD_LIB)
+    const fill = lib.grass ? { base: { src_id: 'grass' } } : { base: { color: '#2a5a2a' } }
+    const tiles = {}
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) tiles[`${x},${y}`] = structuredClone(fill)
+    return {
+        N, tiles, lib,
+        north: null, east: null, west: null, south: HOME_ROOM,
+        owner: 'seed', access: 'open',     // nobody can claim it; anybody can change it
+        sandbox: true, resets_at: now + SANDBOX_RESET_MS,
+        spawn: [5, 5],
+        users: {},
+    }
+}
+// The reset time the server goes by. The room also shows it (`resets_at`),
+// but the room is open, so what it shows can be scribbled on.
+let sandbox_reset_at = 0
+function sandbox_reset(why) {
+    if (!SANDBOX_ROOM || !valid_key(SANDBOX_ROOM)) return
+    const r = get_room(SANDBOX_ROOM)
+    const now = Date.now()
+    const num = x => Array.isArray(x) ? x[0] : (x || 0)
+    // A whole new room with a root version one above the old: every viewer's
+    // merge takes it wholesale, so nothing of the old contents (or its
+    // version history) survives.
+    const val = sandbox_fresh(now)
+    const mk = v => { const o = {}; for (const [k, x] of Object.entries(v)) o[k] = is_plain_obj(x) ? [1, mk(x)] : 1; return o }
+    r.shelf = [val, [num(r.shelf[1]) + 1, mk(val)]]
+    r.bytes = null
+    r.out = null
+    r.sandbox_touched = false
+    sandbox_reset_at = val.resets_at
+    delete r.meta
+    for (const k of [...brain_instances.keys()]) if (k.startsWith(SANDBOX_ROOM + ':')) brain_instances.delete(k)
+    queue_change(SANDBOX_ROOM, r.shelf)
+    mark_dirty()
+    console.log(`sandbox: reset (${why})`)
+}
+if (SANDBOX_ROOM && valid_key(SANDBOX_ROOM)) {
+    const r = rooms.get(SANDBOX_ROOM)
+    const v = r && r.shelf[0]
+    if (!v || v.sandbox !== true) sandbox_reset(v ? 'a room of that name was not a sandbox' : 'made')
+    else {
+        // carried over from the last run: keep its clock if it is a sane one
+        const t = v.resets_at
+        sandbox_reset_at = (typeof t === 'number' && t > Date.now() && t < Date.now() + SANDBOX_RESET_MS) ? t : Date.now() + SANDBOX_RESET_MS
+        r.sandbox_touched = true // we cannot know; assume it was used
+    }
+    setInterval(() => {
+        const r = rooms.get(SANDBOX_ROOM), v = r && r.shelf[0]
+        if (!v) return sandbox_reset('missing')
+        const now = Date.now()
+        if (now >= sandbox_reset_at) {
+            if (r.sandbox_touched) return sandbox_reset('timer')
+            sandbox_reset_at = now + SANDBOX_RESET_MS // nobody touched it: just move the clock on
+        }
+        // keep what the room says about itself true
+        const fix = {}
+        if (v.resets_at !== sandbox_reset_at) fix.resets_at = sandbox_reset_at
+        if (v.sandbox !== true) fix.sandbox = true
+        if (v.access !== 'open') fix.access = 'open'
+        if (v.owner !== 'seed') fix.owner = 'seed'
+        if (Object.keys(fix).length) { const c = shelf_merge(r.shelf, fix); if (c) queue_change(SANDBOX_ROOM, c) }
+    }, 20e3).unref()
+}
+
+// ---------- rooms that expire ----------
+function room_expiry(r, now) { // when this room goes, or 0 for never
+    const m = r.meta
+    if (!m) return 0
+    if (!m.edited && EMPTY_ROOM_EXPIRE_MS) return m.created + EMPTY_ROOM_EXPIRE_MS
+    if (ROOM_EXPIRE_MS) return Math.max(m.created, m.seen, m.edited) + ROOM_EXPIRE_MS
+    return 0
+}
+setInterval(() => {
+    const now = Date.now()
+    for (const [key, r] of rooms) {
+        const at = room_expiry(r, now)
+        if (!at || now < at) continue
+        // never while someone is standing in it (their record is refreshed
+        // every few seconds and cleared 30 s after they go)
+        const users = (r.shelf[0] && r.shelf[0].users) || {}
+        if (Object.keys(users).some(k => !k.startsWith('game:'))) continue
+        // tell anyone still holding a copy (a neighbour's preview, an old tab)
+        for (const sid of r.subscribers) {
+            send_to_session(sid, { key, op: 'gone' })
+            const sess = sessions.get(sid)
+            if (sess) { sess.subs.delete(key); if (sess.pending) sess.pending.delete(key) }
+        }
+        rooms.delete(key)
+        for (const k of [...brain_instances.keys()]) if (k.startsWith(key + ':')) brain_instances.delete(k)
+        mark_dirty()
+        console.log(`expired: room "${key}" (${r.meta.edited ? 'no visitors' : 'never built in'})`)
+    }
+}, env_int('ROOM_SWEEP_SECS', 600) * 1000).unref()
 
 setInterval(() => { if (world_dirty) save_world('interval') }, 10000)
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

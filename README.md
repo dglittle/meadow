@@ -39,6 +39,13 @@ somewhere else, type the address in the bar, or link straight to a room:
 
     https://dglittle.github.io/meadow/?at=https://your-host:61234/comm%23meadow
 
+Three things to try: **🙂 avatar** (how you look is a shader you can edit),
+**＋ room** (make a room that is yours, then **✎ edit** to build in it: pick
+tiles, or write a tile shader with the `</>` buttons), and the **sandbox**, a
+room where anyone can change anything and which is wiped every hour. Rooms you
+make are kept as long as someone visits them now and then (30 days); one
+nobody ever built in is removed after a day.
+
 Who you are is a key your browser makes on first visit; it is what owns your
 rooms. It is kept per site, so use 🔑 in the address bar to copy it to another
 browser or another copy of the page, or to save a backup.
@@ -62,6 +69,9 @@ Environment variables:
   `https://example.com:61234/comm`. Set this on any public server.
 - `HOME_ROOM`: the room a visitor lands in when an address names your server
   but no room (default `meadow`).
+- `SANDBOX_ROOM`, `SANDBOX_RESET_MINS`, `ROOM_EXPIRE_DAYS`,
+  `EMPTY_ROOM_EXPIRE_HOURS`: the sandbox and how long visitors' rooms are kept
+  (see SECURITY.md).
 - `WORLD_FILE`: where the world is saved (default `world.json` next to
   `game.js`). Delete it to start again from the seed world in the code.
 
