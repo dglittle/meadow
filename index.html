@@ -187,7 +187,7 @@
 </div>
 <div id="nav_status"></div>
 <div id="hud"></div>
-<div id="help">arrow keys / WASD (or touch-drag) · scroll or pinch zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
+<div id="help">arrow keys / WASD, drag, or tap a spot to walk · scroll or pinch zooms · ~ avatar shader · ✎ edit world · 🔑 your key</div>
 
 <button id="wedit_toggle" title="toggle edit mode (e)">✎ edit</button>
 <div id="room_panel"></div>
@@ -817,6 +817,7 @@ function go_to(ref, push) {
     current_room_key = key
     home_pending = !ref.key && !srv.home && !srv.sid
     spawn_pending = true
+    walk_cancel()
     in_game.active = false
     cam.transition = null
     room_get(current_comm_url, current_room_key)
@@ -925,6 +926,155 @@ addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false })
 // no walk-touch is active. Handlers live with the other canvas touch
 // handlers (they must coordinate with in_game click handling).
 let touch_move = null // { id, ax, ay, dx, dy } — anchor px + current unit-ish vector
+
+// ---------- tap (or click) a spot to walk there ---------------------------------
+// walk.path is a list of points in the CURRENT room's tile coordinates
+// (they may lie outside 0..N: that is a neighbouring room, and the points are
+// shifted whenever the player crosses a border). Keys or the joystick cancel
+// it at once. The route comes from a breadth-first search over the tiles we
+// can see (this room and the ones around it), so the player goes round
+// houses, water and trees instead of pressing into them.
+const walk = { path: null, goal: null, t: 0, check_t: 0, check_x: 0, check_y: 0 }
+function walk_cancel() { walk.path = null; walk.goal = null }
+function walk_shift(dx, dy) {
+    if (!walk.path) return
+    for (const p of walk.path) { p.x += dx; p.y += dy }
+    walk.goal.x += dx; walk.goal.y += dy
+    walk.check_x += dx; walk.check_y += dy
+}
+// What stands on tile (tx, ty), in current-room coordinates. null = nothing there.
+function walk_tile(tx, ty) {
+    const cur = current_room()
+    const v = cur.shelf[0]
+    if (!v) return null
+    const N = v.N || 10
+    let room = cur
+    if (tx < 0)       { room = neighbor(cur, 'west');  tx += N }
+    else if (tx >= N) { room = neighbor(cur, 'east');  tx -= N }
+    if (!room) return null
+    if (ty < 0)       { room = neighbor(room, 'north'); ty += N }
+    else if (ty >= N) { room = neighbor(room, 'south'); ty -= N }
+    const v2 = room && room.shelf[0]
+    if (!v2 || !v2.tiles || tx < 0 || ty < 0 || tx >= N || ty >= N) return null
+    const t = v2.tiles[tx + ',' + ty]
+    return t ? resolve_tile(t, v2) : null
+}
+function walk_is_game(rt) {
+    const g = (f) => f && f.kind === 'shader' && (f.state_size || f.brain)
+    return !!(g(rt.overlay) || g(rt.base))
+}
+function walk_blocked(tx, ty) {
+    const rt = walk_tile(tx, ty)
+    // doors and game tiles are avoided on the way (stepping on one teleports
+    // you, or pulls you into the game); one you tapped is the goal, and the
+    // caller lets that through
+    return !rt || rt.walkable === false || rt.obstacle_radius > 0
+        || !!(rt.door && rt.door.room) || walk_is_game(rt)
+}
+// Is the straight line from a to b clear for a body of the player's width?
+function walk_line_clear(ax, ay, bx, by, goal_tx, goal_ty) {
+    const len = Math.hypot(bx - ax, by - ay)
+    const steps = Math.max(1, Math.ceil(len / 0.2))
+    const R = 0.32
+    for (let i = 0; i <= steps; i++) {
+        const x = ax + (bx - ax) * i / steps, y = ay + (by - ay) * i / steps
+        for (const [ox, oy] of [[-R, -R], [R, -R], [-R, R], [R, R]]) {
+            const tx = Math.floor(x + ox), ty = Math.floor(y + oy)
+            if (tx === goal_tx && ty === goal_ty) continue
+            if (walk_blocked(tx, ty)) return false
+        }
+    }
+    return true
+}
+function walk_to(gx, gy) {
+    const v = current_room().shelf[0]
+    if (!v) return
+    const N = v.N || 10
+    const lo = -N, W = 3 * N // search this room and one room each way
+    const idx = (tx, ty) => (ty - lo) * W + (tx - lo)
+    const inside = (tx, ty) => tx >= lo && ty >= lo && tx < lo + W && ty < lo + W
+    const sx = Math.floor(player.x), sy = Math.floor(player.y)
+    const gtx = Math.floor(gx), gty = Math.floor(gy)
+    if (!inside(gtx, gty)) return
+    // the tapped tile counts as free if it is only a door (walking into a
+    // door on purpose is fine); a wall or water is not, and we stop beside it
+    const grt = walk_tile(gtx, gty)
+    const goal_ok = !!grt && grt.walkable !== false && !(grt.obstacle_radius > 0)
+    const free = (tx, ty) => (tx === sx && ty === sy) || (goal_ok && tx === gtx && ty === gty) || !walk_blocked(tx, ty)
+    const prev = new Int32Array(W * W).fill(-2)
+    const queue = [[sx, sy]]
+    prev[idx(sx, sy)] = -1
+    let best = [sx, sy], best_d = Math.hypot(sx + 0.5 - gx, sy + 0.5 - gy)
+    for (let qi = 0; qi < queue.length; qi++) {
+        const [x, y] = queue[qi]
+        if (x === gtx && y === gty) { best = [x, y]; best_d = -1; break }
+        const d = Math.hypot(x + 0.5 - gx, y + 0.5 - gy)
+        if (d < best_d) { best_d = d; best = [x, y] }
+        for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+            const nx = x + dx, ny = y + dy
+            if (!inside(nx, ny) || prev[idx(nx, ny)] !== -2 || !free(nx, ny)) continue
+            // no cutting corners between two blocked tiles
+            if (dx && dy && (!free(x + dx, y) || !free(x, y + dy))) continue
+            prev[idx(nx, ny)] = idx(x, y)
+            queue.push([nx, ny])
+        }
+    }
+    const path = []
+    for (let i = idx(best[0], best[1]); i >= 0; i = prev[i])
+        path.push({ x: (i % W) + lo + 0.5, y: Math.floor(i / W) + lo + 0.5 })
+    path.reverse()
+    path.shift() // the tile we are standing on
+    const reached = best_d === -1 && goal_ok
+    if (reached) {
+        // end on the exact spot tapped, kept a body's width off the tile's edges
+        // unless the neighbour is free (so we don't press into a wall beside it)
+        const m = 0.32
+        let ex = gx, ey = gy
+        if (walk_blocked(gtx - 1, gty)) ex = Math.max(ex, gtx + m)
+        if (walk_blocked(gtx + 1, gty)) ex = Math.min(ex, gtx + 1 - m)
+        if (walk_blocked(gtx, gty - 1)) ey = Math.max(ey, gty + m)
+        if (walk_blocked(gtx, gty + 1)) ey = Math.min(ey, gty + 1 - m)
+        if (path.length) path[path.length - 1] = { x: ex, y: ey }
+        else path.push({ x: ex, y: ey })
+    }
+    if (!path.length) return walk_cancel()
+    walk.path = path
+    walk.goal = { x: path[path.length - 1].x, y: path[path.length - 1].y, tx: gtx, ty: gty }
+    walk.t = 0; walk.check_t = 0; walk.check_x = player.x; walk.check_y = player.y
+}
+// One frame of walking: returns the direction to move in, like input_dir().
+function walk_step(dt, speed) {
+    if (!walk.path) return [0, 0]
+    walk.t += dt
+    if (walk.t - walk.check_t > 0.6) { // not getting anywhere: give up quietly
+        if (Math.hypot(player.x - walk.check_x, player.y - walk.check_y) < 0.2) { walk_cancel(); return [0, 0] }
+        walk.check_t = walk.t; walk.check_x = player.x; walk.check_y = player.y
+    }
+    // skip ahead to the farthest point we can walk straight to
+    while (walk.path.length > 1
+        && walk_line_clear(player.x, player.y, walk.path[1].x, walk.path[1].y, walk.goal.tx, walk.goal.ty))
+        walk.path.shift()
+    while (walk.path.length) {
+        const w = walk.path[0], last = walk.path.length === 1
+        const d = Math.hypot(w.x - player.x, w.y - player.y)
+        if (d < (last ? 0.02 : 0.15)) { walk.path.shift(); continue }
+        const m = last ? Math.min(1, d / (speed * dt)) : 1
+        return [(w.x - player.x) / d * m, (w.y - player.y) / d * m]
+    }
+    walk_cancel()
+    return [0, 0]
+}
+// A tap or click at a screen position: walk to that spot in the world.
+function walk_to_client(client_x, client_y) {
+    if (wedit_open || editor.classList.contains('open')) return
+    // in a game, a tap inside the game is a move in the game; a tap outside
+    // it walks you out (phones have no Esc key)
+    if (in_game.active && _game_uv_for_client(client_x, client_y)) return
+    const rect = canvas.getBoundingClientRect()
+    const px = (client_x - rect.left) / rect.width  * canvas.width
+    const py = (client_y - rect.top)  / rect.height * canvas.height
+    walk_to(cam.x + (px - canvas.width / 2) / cam.tile_px, cam.y + (py - canvas.height / 2) / cam.tile_px)
+}
 
 function input_dir() {
     let dx = 0, dy = 0
@@ -3510,6 +3660,9 @@ canvas.addEventListener('mouseup', () => {
     _drag_active = false
     _drag_last_cell = null
 })
+// click a spot to walk there (touch taps are handled in _joy_end: the touch
+// handlers preventDefault, so no click is synthesized for them)
+canvas.addEventListener('click', (ev) => { if (ev.button === 0) walk_to_client(ev.clientX, ev.clientY) })
 // Touch routing:
 //   - not in a game            → virtual joystick (walk)
 //   - in a game, touch INSIDE the zoomed game box  → game click / drag-paint
@@ -3518,7 +3671,8 @@ canvas.addEventListener('mouseup', () => {
 const JOY_DEAD = 12   // px before any movement registers
 const JOY_FULL = 48   // px of drag for full speed
 function _joy_start(t) {
-    touch_move = { id: t.identifier, ax: t.clientX, ay: t.clientY, dx: 0, dy: 0 }
+    touch_move = { id: t.identifier, ax: t.clientX, ay: t.clientY, dx: 0, dy: 0,
+                   t0: performance.now(), x: t.clientX, y: t.clientY, far: false }
 }
 function _joy_update(ev) {
     if (!touch_move) return false
@@ -3528,6 +3682,8 @@ function _joy_update(ev) {
     const vx = t.clientX - touch_move.ax
     const vy = t.clientY - touch_move.ay
     const len = Math.hypot(vx, vy)
+    touch_move.x = t.clientX; touch_move.y = t.clientY
+    if (len >= JOY_DEAD) touch_move.far = true
     if (len < JOY_DEAD) { touch_move.dx = 0; touch_move.dy = 0 }
     else {
         const mag = Math.min(1, (len - JOY_DEAD) / (JOY_FULL - JOY_DEAD))
@@ -3539,7 +3695,10 @@ function _joy_update(ev) {
 function _joy_end(ev) {
     if (!touch_move) return
     for (const c of (ev.touches || [])) if (c.identifier === touch_move.id) return
+    // A quick touch that never left the dead zone is a tap: walk there.
+    const tm = touch_move
     touch_move = null // our finger is gone
+    if (ev.type === 'touchend' && !tm.far && performance.now() - tm.t0 < 400) walk_to_client(tm.x, tm.y)
 }
 // Pinch to zoom: two fingers on the world. The zoom follows the distance
 // between them, with the same limits as the desktop scroll wheel (the
@@ -3733,9 +3892,12 @@ function tick() {
     // 'playing'. (Then arrow keys feed only the game's controller and
     // the avatar stays put.) Walking off the game tile during any
     // other phase auto-exits in_game (see in-game detection block).
-    const [raw_dx, raw_dy] = input_dir()
+    let [raw_dx, raw_dy] = input_dir()
     my_controller.ax = raw_dx
     my_controller.ay = raw_dy
+    // keys or the joystick take over from a tap-walk; otherwise follow it
+    if (raw_dx || raw_dy) walk_cancel()
+    else if (walk.path) [raw_dx, raw_dy] = walk_step(dt, 4.0)
     let movement_locked = false
     if (in_game.active && in_game.lock_movement_in_play) {
         // Find the latest brain decisions for our game tile.
@@ -3916,6 +4078,7 @@ function tick() {
         // so the mid-ease cam doesn't lag a full room behind.
         const _shift_cam = (dx, dy) => {
             cam.x += dx; cam.y += dy
+            walk_shift(dx, dy)
             if (cam.transition) {
                 cam.transition.start_x  += dx
                 cam.transition.start_y  += dy
@@ -3964,6 +4127,7 @@ function tick() {
                     // (same server) or "<comm-url>#<key>" (another server)
                     current_comm_url = door_ref.comm_url
                     current_room_key = door_ref.key
+                    walk_cancel()
                     if (typeof rt.door.x === 'number') player.x = rt.door.x + 0.5
                     if (typeof rt.door.y === 'number') player.y = rt.door.y + 0.5
                     // Snap camera to destination — easing across a teleport
@@ -4528,6 +4692,18 @@ function draw_overlay(tile_px) {
         }
         octx.fillStyle = '#fff'; octx.font = '10px monospace'
         octx.fillText(k.slice(0, 8), ox + tile_px*0.4, oy)
+        octx.restore()
+    }
+
+    // where a tap-walk is headed: a small ring that fades as we arrive
+    if (walk.path && walk.goal) {
+        const gx = cx + (walk.goal.x - cam.x) * tile_px
+        const gy = cy + (walk.goal.y - cam.y) * tile_px
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 150)
+        octx.save()
+        octx.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * pulse) + ')'
+        octx.lineWidth = Math.max(1.5, tile_px * 0.04)
+        octx.beginPath(); octx.arc(gx, gy, tile_px * (0.16 + 0.05 * pulse), 0, Math.PI * 2); octx.stroke()
         octx.restore()
     }
 
