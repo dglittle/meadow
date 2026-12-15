@@ -130,7 +130,7 @@
                 color: #9ab; font: 13px ui-monospace, Menlo, monospace; text-align: center;
                 pointer-events: none; text-shadow: 0 0 6px #000; z-index: 5;
                 white-space: pre-line; }
-  @media (pointer: coarse) { #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
+  @media (pointer: coarse) { #nav { right: 104px; } #nav input, #nav button { font-size: 14px; padding: 8px 12px; } }
 
   /* key panel: export / import your identity */
   #keypanel { position: fixed; top: 40px; left: 10px; width: min(440px, calc(100vw - 20px));
@@ -464,6 +464,13 @@ class Server {
 
     _flush() {
         if (!this.sid) return
+        // after a 429 or server error, hold everything for a moment (it keeps
+        // coalescing in pending), then try again
+        const wait = (this.backoff_until || 0) - Date.now()
+        if (wait > 0) {
+            if (!this._backoff_timer) this._backoff_timer = setTimeout(() => { this._backoff_timer = null; this._flush() }, wait + 20)
+            return
+        }
         // Fire as many requests as we can up to the in-flight cap.
         while (this.in_flight < Server.MAX_IN_FLIGHT) {
             if (!this.pending_merges.size && !this.pending_other.length
@@ -511,6 +518,10 @@ class Server {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ sid: this.sid, msgs }),
             signal: ac.signal,
+        }).then(res => {
+            // fetch resolves on 429 / 5xx too: treat those as failures so the
+            // batch is kept and retried, a little later
+            if (!res.ok) { this.backoff_until = Date.now() + (res.status === 429 ? 1000 : 3000); throw new Error('http ' + res.status) }
         }).catch(e => {
             if (e.name !== 'AbortError') console.warn('post fail', e)
             // Failure → fold this batch back into pending so it's
@@ -874,6 +885,8 @@ document.getElementById('nav').addEventListener('submit', (e) => {
     go_to(ref, true)
 })
 nav_url.addEventListener('focus', () => nav_url.select())
+// leaving the field without pressing enter puts the real address back
+nav_url.addEventListener('blur', () => { if (_addr_synced) nav_url.value = _addr_synced })
 nav_url.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { nav_url.value = _addr_synced || ''; nav_url.blur() }
     e.stopPropagation() // typing an address must not walk, zoom or open editors
@@ -1064,12 +1077,24 @@ function walk_step(dt, speed) {
     walk_cancel()
     return [0, 0]
 }
+// Leave the game we are zoomed into (Esc, or a tap outside it). We become a
+// spectator on its tile; walking off and back on rejoins.
+function game_exit() {
+    if (!in_game.active) return
+    in_game.active = false
+    in_game.lockout_id = in_game.game_id
+    my_controller.ready = 0
+    my_controller.spectating = 1
+}
 // A tap or click at a screen position: walk to that spot in the world.
 function walk_to_client(client_x, client_y) {
     if (wedit_open || editor.classList.contains('open')) return
     // in a game, a tap inside the game is a move in the game; a tap outside
     // it walks you out (phones have no Esc key)
-    if (in_game.active && _game_uv_for_client(client_x, client_y)) return
+    if (in_game.active) {
+        if (_game_uv_for_client(client_x, client_y)) return
+        game_exit()
+    }
     const rect = canvas.getBoundingClientRect()
     const px = (client_x - rect.left) / rect.width  * canvas.width
     const py = (client_y - rect.top)  / rect.height * canvas.height
@@ -3155,6 +3180,7 @@ function wedit_set_mode(name) {
 }
 
 function wedit_set_open(on) {
+    walk_cancel()
     wedit_open = !!on
     wedit_root.classList.toggle('open', wedit_open)
     wedit_toggle.classList.toggle('on', wedit_open)
@@ -3493,8 +3519,15 @@ function wedit_create_room() {
     const room = room_get(cur.comm_url, key)
     const change = shelf_merge(room.shelf, init)
     if (change) srv.merge(key, change)
-    wedit_apply_neighbor(key)
-    show_toast('🏡 "' + key + '" created' + (init.owner ? ' and claimed as yours' : ''))
+    // Link it to this room's edge only if we may edit this room (otherwise the
+    // server would just refuse, with a confusing message).
+    const locked = cur_v.owner && cur_v.owner !== me_pubkey && (cur_v.access || 'open') === 'owner'
+    if (!locked) wedit_apply_neighbor(key)
+    // Go to the new room. (Linking it to the edge of this room only works if
+    // we may edit this room; the new room links back here either way.)
+    wedit_set_open(false)
+    go_to({ comm_url: cur.comm_url, key }, true)
+    show_toast('🏡 "' + key + '" created' + (init.owner ? ' and claimed as yours' : '') + '. ✎ edit to build')
 }
 
 // ── room panel: claim / access controls (world-edit tile mode) ──────────
@@ -3721,6 +3754,7 @@ canvas.addEventListener('touchstart', (ev) => {
         pinch = { dist: _pinch_dist(ev) }
         pinch_cooldown = true
         touch_move = null
+        walk_cancel()
         ev.preventDefault()
         return
     }
@@ -3809,10 +3843,7 @@ addEventListener('keydown', (e) => {
         // ignores spectators for game-start counting and for input. To
         // rejoin a game, walk off the tile and back on.
         e.preventDefault()
-        in_game.active = false
-        in_game.lockout_id = in_game.game_id
-        my_controller.ready = 0
-        my_controller.spectating = 1
+        game_exit()
     } else if (in_game.active && (e.key === ' ' || e.code === 'Space')) {
         // Spacebar = press-and-hold "ready" signal. During waiting phase
         // this readies the player up; during play it's the brain-defined

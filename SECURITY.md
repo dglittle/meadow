@@ -79,6 +79,15 @@ Could damage a room for everyone:
   no longer merged. Every change is now checked against the room first.
 - `__proto__` and similar keys are refused.
 
+Permissions (found by an outside review a day later, fixed the same day):
+- **Any room could be taken over.** The merge acts on versions, and a key
+  present only in a change's version tree means "delete". The permission
+  check read only the value, so a stranger could delete a room's `owner` and
+  then claim it, or replace `tiles` or `users` wholesale. Now every deletion
+  and every wholesale replacement a change would cause is worked out first
+  and checked against the same rules as an ordinary write.
+- A user record's version history did not count toward its size limit.
+
 Identity:
 - **Signatures were replayable.** A signature covered only the change, so a
   server you edited on could replay your edit against a room you own

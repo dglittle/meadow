@@ -222,6 +222,58 @@ function check_shelf(val, ver, cur_ver, budget, depth) {
     }
     return null
 }
+// What a change would really do, beyond the keys its value names.
+//
+// shelf_merge acts on VERSIONS: a key that appears only in the version tree
+// (no value) is a deletion, and a node whose version is newer than ours
+// replaces everything under it. Permission checks that read only the value
+// miss both. So before checking permissions we (1) write an explicit null
+// into the value for every version-only key, so a deletion looks like one,
+// and (2) list every path where an existing object would be replaced
+// wholesale; the permission code decides who may do that.
+function scan_change(val, ver, cur_val, cur_ver, path, replaced) {
+    const cur_is_obj = is_plain_obj(cur_val)
+    const cur_sub = Array.isArray(cur_ver) && is_plain_obj(cur_ver[1]) ? cur_ver[1] : null
+    if (ver == null) {
+        // unversioned: two objects merge key by key; anything else lands on top
+        if (is_plain_obj(val) && cur_is_obj) {
+            for (const k of Object.keys(val))
+                scan_change(val[k], null, cur_val[k], cur_sub ? cur_sub[k] : null, path.concat(k), replaced)
+        } else if (cur_is_obj) replaced.push(path)
+        return
+    }
+    const num = x => Array.isArray(x) ? x[0] : x
+    const n = num(ver), cn = cur_ver == null ? -1 : num(cur_ver)
+    if (n < cn) return                                    // the merge will ignore it
+    if (n > cn) { if (cur_is_obj) replaced.push(path); return } // newer: replaces what is there
+    if (is_plain_obj(val) && cur_is_obj && Array.isArray(ver)) {
+        for (const k of Object.keys(ver[1])) {
+            if (val[k] === undefined) val[k] = null       // version-only = delete: say so
+            scan_change(val[k], ver[1][k], cur_val[k], cur_sub ? cur_sub[k] : null, path.concat(k), replaced)
+        }
+        for (const k of Object.keys(val))
+            if (ver[1][k] == null) scan_change(val[k], null, cur_val[k], cur_sub ? cur_sub[k] : null, path.concat(k), replaced)
+    } else if (cur_is_obj) replaced.push(path)            // same version: the tie-break may replace it
+}
+// Who may replace an existing object wholesale. `pub` is null for unsigned writes.
+function replace_allowed(room, pub, replaced) {
+    if (pub && ADMIN_PUBKEYS.has(pub)) return null
+    const owner = room.shelf[0] && room.shelf[0].owner
+    const is_owner = !!(pub && owner && owner !== 'seed' && pub === owner)
+    for (const p of replaced) {
+        if (p.length === 0) return 'cannot replace a whole room'
+        if (p[0] === 'users') {
+            // your own record, and nothing above it
+            if (pub && p.length >= 2 && p[1] === pub) continue
+            return 'users scope'
+        }
+        if (is_owner) continue
+        if (p.length === 1) return 'only the owner may replace all of "' + p[0] + '"'
+        // deeper paths (one tile, one lib entry) fall to the per-key rules
+    }
+    return null
+}
+
 function check_change(room, incoming) {
     if (!Array.isArray(incoming) || incoming.length !== 2) return 'bad change shape'
     const [val, ver] = incoming
@@ -2853,6 +2905,10 @@ async function handle_message(sid, msg, ctx) {
             signer = msg.pub
             const bad = check_change(r, incoming)
             if (bad) return reject(bad)
+            const replaced = []
+            scan_change(incoming[0], incoming[1], r.shelf[0], r.shelf[1], [], replaced)
+            const bad2 = replace_allowed(r, msg.pub, replaced)
+            if (bad2) return reject(bad2)
             const res = signed_change_allowed(r, msg.pub, incoming, Date.now())
             if (!res.ok) return reject(res.why)
             stamps = res.stamps
@@ -2862,6 +2918,10 @@ async function handle_message(sid, msg, ctx) {
             if (!Array.isArray(incoming)) incoming = [incoming, null]
             const bad = check_change(r, incoming)
             if (bad) return reject(bad)
+            const replaced = []
+            scan_change(incoming[0], incoming[1], r.shelf[0], r.shelf[1], [], replaced)
+            const bad2 = replace_allowed(r, null, replaced)
+            if (bad2) return reject(bad2)
             incoming_bytes = JSON.stringify(incoming).length
             const res = unsigned_change_allowed(r, incoming)
             if (!res.ok) return reject(res.why)
@@ -2911,10 +2971,19 @@ async function handle_message(sid, msg, ctx) {
             mark_dirty()
         }
         // A user record may not grow without bound through many small writes.
+        // (Its version tree counts too: adding and deleting keys leaves versions behind.)
+        const user_ver = () => {
+            const uv = Array.isArray(r.shelf[1]) && r.shelf[1][1] && r.shelf[1][1].users
+            return (Array.isArray(uv) && uv[1] && uv[1][signer]) || null
+        }
         if (signer && in_val.users && r.shelf[0] && r.shelf[0].users && r.shelf[0].users[signer]
-            && JSON.stringify(r.shelf[0].users[signer]).length > LIMITS.user_record_bytes) {
+            && JSON.stringify(r.shelf[0].users[signer]).length + JSON.stringify(user_ver()).length
+               > LIMITS.user_record_bytes) {
+            // drop the record and its version history, so the owner of the key can start clean
+            const uv = r.shelf[1][1].users
             const c3 = shelf_merge(r.shelf, { users: { [signer]: null } })
             if (c3) broadcast_to_room(msg.key, { key: msg.key, op: 'change', change: c3 })
+            if (Array.isArray(uv) && uv[1]) delete uv[1][signer]
             return reject('user record too big')
         }
         // Server-side capture stamps (authoritative {by, t} on what was won).

@@ -106,6 +106,32 @@ async function alive(what) {
     await expect_reject(c, await signed(B, ROOM, [{ users: { [A.id]: { pos: { x: 0, y: 0, t: Date.now() } } } }, null]), /users scope/, "cannot write someone else's user record")
     await expect_reject(c, await signed(B, ROOM, [{ owner: B.id }, null]), /not the owner/, 'cannot take an owned room')
 
+    // --- deleting or replacing by version alone (found by review, Dec 2026)
+    { // what the server holds now
+      const c3 = await connect(); await post(c3, [{ op: 'subscribe', keys: [ROOM] }]); await sleep(150)
+      const shelf = c3.events.find(e => e.op === 'snapshot' && e.key === ROOM).shelf
+      const root = shelf[1][0], vers = shelf[1][1], num = v => Array.isArray(v) ? v[0] : v
+      const owner_now = async () => { const cx = await connect(); await post(cx, [{ op: 'subscribe', keys: [ROOM] }]); await sleep(150)
+          const v = cx.events.find(e => e.op === 'snapshot' && e.key === ROOM).shelf[0]; cx.close(); return v }
+      // 1. no value at all, only a newer version for `owner`: the merge reads that as "delete owner"
+      await post(c, [await signed(B, ROOM, [{}, [root, { owner: num(vers.owner) + 1 }]])]); await sleep(150)
+      ok((await owner_now()).owner === A.id, 'version-only delete of owner by a stranger refused')
+      await post(c, [await signed(B, ROOM, [{ owner: B.id }, null])]); await sleep(150)
+      ok((await owner_now()).owner === A.id, 'room cannot be taken over that way')
+      // 2. replace the whole `users` object with one holding only yourself (wipes everyone else)
+      await post(c, [await signed(A, ROOM, [{ users: { [A.id]: { pos: { x: 2.5, y: 2.5, t: Date.now() } } } }, null])]); await sleep(150)
+      const uv = (await (async () => { const cx = await connect(); await post(cx, [{ op: 'subscribe', keys: [ROOM] }]); await sleep(150)
+          const sh = cx.events.find(e => e.op === 'snapshot' && e.key === ROOM).shelf; cx.close(); return sh })())[1][1].users
+      await post(c, [await signed(B, ROOM, [{ users: { [B.id]: { pos: { x: 1, y: 1, t: Date.now() } } } },
+          [root, { users: [num(uv) + 1, { [B.id]: 1 }] }]])]); await sleep(150)
+      ok(!!((await owner_now()).users || {})[A.id], "replacing the users object (wiping others' records) refused")
+      // 3. same trick on tiles in an owner-only room
+      await post(c, [await signed(A, ROOM, [{ access: 'owner', tiles: { '0,0': { base: { color: '#00ff00' } } } }, null])]); await sleep(150)
+      await post(c, [await signed(B, ROOM, [{}, [root, { tiles: num(vers.tiles) + 5 }]])]); await sleep(150)
+      const v3 = await owner_now()
+      ok(v3.tiles && v3.tiles['0,0'], 'version-only delete of tiles by a stranger refused')
+      c3.close() }
+
     // --- sizes
     { const r = await post(c, [{ op: 'merge', key: ROOM, change: { blob: 'x'.repeat(400 * 1024) } }])
         .then(r => r.status, e => 'closed')
