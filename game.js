@@ -96,13 +96,123 @@ function get_room(key) {
     return r
 }
 
+// ---------- sending: batch per turn, per-listener backpressure ----------
+//
+// Changes are not forwarded one by one. Everything that changes a room
+// during one turn of the event loop is merged into a single delta (a shelf
+// merge), turned into JSON once, and sent to each subscriber. Under light
+// load a turn holds one change and this is instant; as load rises, turns get
+// longer, batches get bigger and there are fewer sends. Nothing is tuned.
+//
+// Each listener is paced by its own connection. `res.write()` returns false
+// when that connection's buffer is full, and 'drain' fires when it has
+// emptied: the transport's own "not yet" and "go on". While a listener is
+// backed up we keep merging what it missed into one pending delta per room,
+// and send that when it drains. A slow listener gets fewer, larger updates
+// and is never more than one merged delta behind; a pending delta cannot
+// outgrow the room, and past a size we swap it for "send a fresh snapshot".
+//
+// MAX_SENDS_PER_SEC (off by default) puts a ceiling on how often batches go
+// out, for when bandwidth or a shared machine matters more than latency.
+const MAX_SENDS_PER_SEC = env_int('MAX_SENDS_PER_SEC', 0)
+const SESSION_BUFFER_MAX = 8 * 1024 * 1024 // unsent bytes before we cut a listener loose
+const send_stats = { batches: 0, changes: 0, writes: 0, held: 0, resyncs: 0, cut: 0 }
+
+function session_write(sid, sess, text) {
+    try {
+        if (sess.res.writableLength > SESSION_BUFFER_MAX) {
+            // far beyond anything pacing should allow (snapshots piling up):
+            // close it; the viewer reconnects and starts clean
+            send_stats.cut++
+            sess.res.destroy()
+            return
+        }
+        send_stats.writes++
+        if (!sess.res.write(text) && !sess.blocked) {
+            sess.blocked = true
+            sess.res.once('drain', () => session_drained(sid, sess))
+        }
+    } catch (e) {}
+}
 function send_to_session(sid, obj) {
     const sess = sessions.get(sid)
     if (!sess) return
-    try { sess.res.write(`data: ${JSON.stringify(obj)}\n\n`) } catch (e) {}
+    session_write(sid, sess, `data: ${JSON.stringify(obj)}\n\n`)
+}
+function session_drained(sid, sess) {
+    sess.blocked = false
+    if (sessions.get(sid) !== sess || !sess.pending) return
+    const pending = sess.pending
+    sess.pending = null
+    for (const [key, p] of pending) {
+        if (!sess.subs.has(key)) continue
+        const r = rooms.get(key)
+        if (!r) continue
+        if (p === 'resync') session_write(sid, sess, `data: ${JSON.stringify({ key, op: 'snapshot', shelf: r.shelf })}\n\n`)
+        else session_write(sid, sess, `data: ${JSON.stringify({ key, op: 'change', change: p.delta })}\n\n`)
+    }
+}
+
+// rooms with a batch waiting to go out this turn
+const out_rooms = new Set()
+let flush_scheduled = false
+function queue_change(key, change) {
+    const r = rooms.get(key)
+    if (!r || !change) return
+    // only world edits need saving; positions and game ticks are live state
+    if (change[0] && typeof change[0] === 'object' && Object.keys(change[0]).some(k => k !== 'users')) mark_dirty()
+    if (!r.subscribers.size) return
+    send_stats.changes++
+    if (!r.out) {
+        // a copy: the change shares objects with the room itself, and later
+        // merges into the batch must not reach back into the room
+        r.out = structuredClone(change)
+        out_rooms.add(key)
+    } else shelf_merge(r.out, structuredClone(change))
+    if (!flush_scheduled) {
+        flush_scheduled = true
+        if (MAX_SENDS_PER_SEC > 0) setTimeout(flush_changes, 1000 / MAX_SENDS_PER_SEC)
+        else setImmediate(flush_changes)
+    }
+}
+function flush_changes() {
+    flush_scheduled = false
+    for (const key of out_rooms) {
+        const r = rooms.get(key)
+        if (!r || !r.out) continue
+        const batch = r.out
+        r.out = null
+        let text = null // made on first use, shared by every caught-up listener
+        send_stats.batches++
+        for (const sid of r.subscribers) {
+            const sess = sessions.get(sid)
+            if (!sess) continue
+            if (!sess.blocked) {
+                if (text === null) text = `data: ${JSON.stringify({ key, op: 'change', change: batch })}\n\n`
+                session_write(sid, sess, text)
+                continue
+            }
+            // backed up: fold this batch into what it is owed
+            send_stats.held++
+            if (!sess.pending) sess.pending = new Map()
+            const p = sess.pending.get(key)
+            if (p === 'resync') continue
+            if (!p) sess.pending.set(key, { delta: structuredClone(batch), n: 1 })
+            else {
+                shelf_merge(p.delta, structuredClone(batch))
+                // now and then, weigh what it is owed: once that is more than
+                // the room itself, a fresh snapshot is cheaper
+                if (++p.n % 64 === 0 && JSON.stringify(p.delta).length > Math.max(64 * 1024, room_bytes(r))) {
+                    sess.pending.set(key, 'resync'); send_stats.resyncs++
+                }
+            }
+        }
+    }
+    out_rooms.clear()
 }
 
 function broadcast_to_room(key, obj) {
+    if (obj && obj.op === 'change') return queue_change(key, obj.change)
     const r = rooms.get(key)
     if (!r) return
     for (const sid of r.subscribers) send_to_session(sid, obj)
@@ -2631,7 +2741,6 @@ setInterval(() => {
             const change = shelf_merge(room.shelf, patch)
             if (change) {
                 broadcast_to_room(room_key, { key: room_key, op: 'change', change })
-                mark_dirty()
             }
         } catch (e) {
             // A game tile fed strange data must never take the server down.
@@ -2862,6 +2971,7 @@ async function handle_message(sid, msg, ctx) {
             const r = rooms.get(key)
             if (r) r.subscribers.delete(sid)
             sess.subs.delete(key)
+            if (sess.pending) sess.pending.delete(key)
             drop_room_if_unused(key)
         }
     } else if (msg.op === 'merge' && valid_key(msg.key) && (msg.change || msg.change_json || msg.signed)) {
@@ -2968,7 +3078,6 @@ async function handle_message(sid, msg, ctx) {
         if (touches_world) r.bytes = null // re-measure on next use
         if (change) {
             broadcast_to_room(msg.key, { key: msg.key, op: 'change', change })
-            mark_dirty()
         }
         // A user record may not grow without bound through many small writes.
         // (Its version tree counts too: adding and deleting keys leaves versions behind.)
@@ -2991,7 +3100,6 @@ async function handle_message(sid, msg, ctx) {
             const c2 = shelf_merge(r.shelf, st)
             if (c2) {
                 broadcast_to_room(msg.key, { key: msg.key, op: 'change', change: c2 })
-                mark_dirty()
             }
         }
     }
@@ -3023,6 +3131,15 @@ const handle_request = async (req, res) => {
     }
     if (req.method === 'GET' && u.pathname === '/shelf-merge.js') {
         return send_file(res, path.join(__dirname, 'shelf-merge.js'), 'application/javascript; charset=utf-8')
+    }
+
+    // numbers for whoever runs the server: load, and how sending is going
+    if (u.pathname === '/comm/stats' && req.method === 'GET') {
+        let blocked = 0
+        for (const x of sessions.values()) if (x.blocked) blocked++
+        return send_json(res, 200, { sessions: sessions.size, blocked, rooms: count_real_rooms(),
+            rss_mb: Math.round(process.memoryUsage().rss / 1048576), uptime_s: Math.round(process.uptime()),
+            cpu_s: +(process.cpuUsage().user / 1e6 + process.cpuUsage().system / 1e6).toFixed(1), send: send_stats })
     }
 
     // multiplexed comm endpoint
@@ -3133,7 +3250,6 @@ setInterval(() => {
             const change = shelf_merge(room.shelf, { users: drop })
             if (change) {
                 broadcast_to_room(key, { key, op: 'change', change })
-                mark_dirty()
             }
         }
     }

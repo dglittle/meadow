@@ -43,10 +43,23 @@ Every one is an environment variable. Defaults suit a small machine.
 | `MAX_USER_RECORD_KB` | 32 | one visitor's record (position, avatar shader) |
 | `MAX_ROOM_N` | 32 | a room's side, in tiles |
 | `MAX_SIG_AGE_SECS` | 600 | how old a signed write may be |
+| `MAX_SENDS_PER_SEC` | off | how often a room's changes go out to its listeners (see below) |
 
 Switches: `ALLOW_UNSIGNED=1`, `ALLOW_LEGACY_SIG=1`, `TRUST_PROXY=1` (take the
 visitor's address from `x-forwarded-for`; only behind a proxy you run),
 `LOG_REQUESTS=1` (a line per request; for debugging).
+
+**How sending is paced.** Changes to a room are merged and sent once per turn
+of the server's event loop, so a busy server sends fewer, larger updates by
+itself. Each listener is also paced by its own connection: while it is backed
+up, what it is owed is kept as one merged delta and sent when it drains, so a
+slow or stalled listener costs neither memory nor other people's speed. By
+default there is no ceiling: updates go out as fast as the machine and the
+network allow. That is the lowest delay, and it also means a crowd will use a
+whole CPU core and a lot of bandwidth (measured on a 2-core VM, 30 people
+walking among 150: a full core and about 230 Mbit/s). `MAX_SENDS_PER_SEC=10`
+brought that to two thirds of a core and about 115 Mbit/s, at the cost of up
+to a tenth of a second of delay. `GET /comm/stats` shows the live numbers.
 
 Worst case with defaults: about 64 MB of world in memory and on disk, 500
 connections, and a log that grows by at most 20 lines a second.
