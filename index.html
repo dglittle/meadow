@@ -304,7 +304,7 @@
     <label>name <input type="text" id="editor_name" spellcheck="false" autocapitalize="off" maxlength="32"></label>
     <label id="editor_solid_wrap"><input type="checkbox" id="editor_solid"> solid (can't be walked on)</label>
   </div>
-  <div style="margin-bottom:6px">define <code>vec4 user_main(vec2 uv)</code> (and any helpers). <code>uv</code> runs 0..1. uniforms: <code>u_time</code>, <code>u_tile</code>, <code>u_resolution</code>.</div>
+  <div style="margin-bottom:6px">define <code>vec4 user_main(vec2 uv)</code> (and any helpers). <code>uv</code> runs 0..1. uniforms: <code>u_time</code>, <code>u_tile</code>, <code>u_resolution</code>. or paste code from Shadertoy (a <code>mainImage</code> that reads no textures).</div>
   <textarea id="editor_src" spellcheck="false"></textarea>
   <div class="row">
     <button id="editor_apply">apply (⌘↵)</button>
@@ -1326,7 +1326,11 @@ function clamp_tile_px(tile_px_device) {
 // ---------- WebGL setup ------------------------------------------------------
 
 const canvas = document.getElementById('stage')
-const gl = canvas.getContext('webgl', { antialias: false, alpha: false })
+// WebGL 2 where the browser has it (it runs the same ES 1.00 shaders, and
+// lets a shader opt in to ES 3.00: see shader_sources), else WebGL 1.
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false })
+        || canvas.getContext('webgl', { antialias: false, alpha: false })
+const GL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext
 if (!gl) { document.body.innerHTML = '<p style="color:#fff;padding:1em">WebGL not available.</p>'; throw new Error('no gl') }
 
 function resize() {
@@ -1579,6 +1583,20 @@ void main() {
 // One cache for everything. Keyed by source string of user_main.
 const program_cache = new Map()
 
+// A shader whose first line is "#version 300 es" is compiled as GLSL ES 3.00,
+// which needs WebGL 2; any other is ES 1.00 and runs everywhere. (PROTOCOL.md)
+const GLSL3_RE = /^\s*#version\s+300\s+es[^\n]*\n/
+const SHARED_VS3 = '#version 300 es\n' + SHARED_VS.replace('attribute vec2 p;', 'in vec2 p;').replace('varying vec2 v_uv;', 'out vec2 v_uv;')
+const SHARED_FS_PRELUDE3 = SHARED_FS_PRELUDE.replace('varying vec2 v_uv;', 'in vec2 v_uv;\nout vec4 _meadow_out;\n#define texture2D texture')
+const SHARED_FS_EPILOGUE3 = SHARED_FS_EPILOGUE.replace('gl_FragColor', '_meadow_out')
+function shader_sources(src, has_gl2) {
+    if (GLSL3_RE.test(src)) {
+        if (!has_gl2) throw new Error('this shader needs WebGL 2, which this browser does not have')
+        return [SHARED_VS3, '#version 300 es\n' + SHARED_FS_PRELUDE3 + '\n' + src.replace(GLSL3_RE, '\n') + '\n' + SHARED_FS_EPILOGUE3]
+    }
+    return [SHARED_VS, SHARED_FS_PRELUDE + '\n' + src + '\n' + SHARED_FS_EPILOGUE]
+}
+
 function build_program(vs_src, fs_src) {
     const vs = gl.createShader(gl.VERTEX_SHADER)
     gl.shaderSource(vs, vs_src); gl.compileShader(vs)
@@ -1601,8 +1619,8 @@ function get_program(user_main_src) {
     if (entry) return entry
     entry = { program: null, ok: false, error: null, uniforms: {}, attrib_p: -1 }
     try {
-        const fs_src = SHARED_FS_PRELUDE + '\n' + user_main_src + '\n' + SHARED_FS_EPILOGUE
-        const p = build_program(SHARED_VS, fs_src)
+        const [vs_src, fs_src] = shader_sources(user_main_src, GL2)
+        const p = build_program(vs_src, fs_src)
         entry.program = p
         entry.attrib_p = gl.getAttribLocation(p, 'p')
         entry.uniforms = {
@@ -2944,7 +2962,11 @@ function apply_tile_editor() {
     const id = (t.id || editor_name.value.trim().toLowerCase())
     if (!/^[a-z0-9_-]{1,32}$/.test(id)) { editor_err.textContent = 'give it a name: letters, numbers, - and _'; return }
     if (!t.id && v.lib && v.lib[id]) { editor_err.textContent = 'this room already has a shader called "' + id + '"'; return }
-    const src = editor_src.value
+    if (editor_src.value.length > 60000) { editor_err.textContent = 'too long (60,000 characters at most)'; return }
+    const adapted = adapt_shadertoy(editor_src.value, t.slot === 'overlay' ? 'overlay' : 'base')
+    if (adapted.error) { editor_err.textContent = adapted.error; return }
+    const src = adapted.src
+    if (adapted.adapted) show_toast('Shadertoy code adapted')
     if (src.length > 60000) { editor_err.textContent = 'too long (60,000 characters at most)'; return }
     const prog = get_program(src)
     if (!prog.ok) { editor_err.textContent = prog.error || 'compile failed'; return }
@@ -2961,10 +2983,57 @@ function apply_tile_editor() {
     close_editor()
     if (wedit_open) wedit_set_mode('tile')
 }
+// ---- Shadertoy paste ----
+// Code written for shadertoy.com defines `void mainImage(out vec4, in vec2)`
+// and reads iTime, iResolution and so on. Wrap it so it is an ordinary meadow
+// shader: the stored source is self-contained, so any viewer can draw it.
+// Shaders that read textures or other buffers (iChannel0..3) cannot work here.
+const SHADERTOY_RE = /\bvoid\s+mainImage\s*\(/
+function adapt_shadertoy(src, kind) {
+    if (!SHADERTOY_RE.test(src) || /\buser_main\s*\(/.test(src)) return { src }
+    if (/\biChannel/.test(src)) return { error: "this one reads textures or other buffers (iChannel...). meadow shaders have none, so it can't run here: try one that doesn't use them." }
+    const head = `// Pasted in Shadertoy form (mainImage). The lines above and below it adapt it to meadow.
+#define iTime u_time
+#define iGlobalTime u_time
+#define iResolution vec3(u_resolution, 1.0)
+#define iMouse vec4(0.0)
+#define iFrame int(u_time * 60.0)
+#define iTimeDelta (1.0 / 60.0)
+#define iFrameRate 60.0
+#define iDate vec4(0.0)
+#define iSampleRate 44100.0
+// ---- the Shadertoy code ----
+`
+    const alpha = kind === 'avatar' ? '1.0 - smoothstep(0.44, 0.49, length(uv - 0.5))' : '1.0'
+    const note = kind === 'avatar' ? '   // an avatar is a disc' : ''
+    const tail = `
+// ---- end of the Shadertoy code ----
+vec4 user_main(vec2 uv) {
+    vec4 c = vec4(0.0, 0.0, 0.0, 1.0);
+    mainImage(c, vec2(uv.x, 1.0 - uv.y) * iResolution.xy);   // Shadertoy's y runs upward
+    return vec4(c.rgb, ${alpha});${note}
+}
+`
+    const es1 = head + src.trim() + '\n' + tail
+    const p1 = get_program(es1)
+    if (p1.ok) return { src: es1, adapted: true }
+    if (GL2) {
+        // most newer Shadertoy code is GLSL ES 3.00
+        const es3 = '#version 300 es\n' + es1
+        const p3 = get_program(es3)
+        if (p3.ok) return { src: es3, adapted: true }
+        return { error: 'pasted as Shadertoy code, but it does not compile here:\n' + (p3.error || p1.error || '') }
+    }
+    return { error: 'pasted as Shadertoy code, but it does not compile here:\n' + (p1.error || '') }
+}
+
 function apply_editor() {
     if (editor_mode.tile) return apply_tile_editor()
     if (!me_pubkey) return
-    const src = editor_src.value
+    const adapted = adapt_shadertoy(editor_src.value, 'avatar')
+    if (adapted.error) { editor_err.textContent = adapted.error; return }
+    const src = adapted.src
+    if (adapted.adapted) show_toast('Shadertoy code adapted')
     // try compiling first; if it fails, show the error and don't broadcast
     const entry = get_program(src)
     if (!entry.ok) {
@@ -3089,7 +3158,9 @@ const pick_room_clear   = document.getElementById('pick_room_clear')
 // dedicated WebGL context for editor renders
 const wgl_canvas = document.createElement('canvas')
 wgl_canvas.width = 600; wgl_canvas.height = 600
-const wgl = wgl_canvas.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: true })
+const wgl = (GL2 && wgl_canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: true }))
+         || wgl_canvas.getContext('webgl', { antialias: false, alpha: false, preserveDrawingBuffer: true })
+const WGL2 = typeof WebGL2RenderingContext !== 'undefined' && wgl instanceof WebGL2RenderingContext
 const wgl_quad = wgl.createBuffer()
 wgl.bindBuffer(wgl.ARRAY_BUFFER, wgl_quad)
 wgl.bufferData(wgl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), wgl.STATIC_DRAW)
@@ -3111,8 +3182,8 @@ function wgl_get_program(user_main_src) {
     if (entry) return entry
     entry = { program: null, ok: false, error: null, uniforms: {}, attrib_p: -1 }
     try {
-        const fs_src = SHARED_FS_PRELUDE + '\n' + user_main_src + '\n' + SHARED_FS_EPILOGUE
-        const p = wgl_build(SHARED_VS, fs_src)
+        const [vs_src, fs_src] = shader_sources(user_main_src, WGL2)
+        const p = wgl_build(vs_src, fs_src)
         entry.program = p
         entry.attrib_p = wgl.getAttribLocation(p, 'p')
         entry.uniforms = {}

@@ -6,3 +6,5 @@ gen-config.json
 gen-usage.jsonl
 *.pem
 node_modules/
+*.usage.json
+*.usage.json.tmp

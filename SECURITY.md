@@ -65,6 +65,13 @@ walking among 150: a full core and about 230 Mbit/s). `MAX_SENDS_PER_SEC=10`
 brought that to two thirds of a core and about 115 Mbit/s, at the cost of up
 to a tenth of a second of delay. `GET /comm/stats` shows the live numbers.
 
+**Usage counts.** The server keeps one row of numbers per day: how many
+people came, how many of them had been before, how many made something, and
+how many rooms, shaders and edits that added up to. `GET /comm/usage` shows
+the table to anyone who asks. To tell a returning visitor from a new one it
+keeps a short hash of each public key with the day it was first seen; it
+keeps no addresses. `USAGE_FILE=` (empty) turns all of it off.
+
 Worst case with defaults: about 64 MB of world in memory and on disk, 500
 connections, and a log that grows by at most 20 lines a second.
 

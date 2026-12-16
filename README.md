@@ -25,6 +25,7 @@ server or viewer.
 | --- | --- |
 | `index.html` | the whole client, one file (WebGL, no build step) |
 | `game.js` | the game server, plain Node, no dependencies |
+| `rooms/` | the nine showcase rooms a fresh server starts with, one file each |
 | `PROTOCOL.md` | the room JSON, the sync and the wire format |
 | `SECURITY.md` | running a server safely: limits, the audit, what is open |
 | `shelf-merge.js` | [shelf](https://github.com/dglittle/shelf), the small CRDT that syncs rooms (vendored) |
@@ -45,6 +46,10 @@ tiles, or write a tile shader with the `</>` buttons), and the **sandbox**, a
 room where anyone can change anything and which is wiped every hour. Rooms you
 make are kept as long as someone visits them now and then (30 days); one
 nobody ever built in is removed after a day.
+
+Shader editors also take code pasted from [Shadertoy](https://www.shadertoy.com)
+as it is, provided it is a single `mainImage` that reads no textures or
+buffers (no `iChannel`).
 
 Who you are is a key your browser makes on first visit; it is what owns your
 rooms. It is kept per site, so use 🔑 in the address bar to copy it to another
@@ -68,7 +73,9 @@ Environment variables:
 - `PUBLIC_URLS`: the comm URL(s) people reach you at, e.g.
   `https://example.com:61234/comm`. Set this on any public server.
 - `HOME_ROOM`: the room a visitor lands in when an address names your server
-  but no room (default `meadow`).
+  but no room (default `atrium`, the middle of the showcase rooms).
+- `USAGE_FILE`: where the daily usage counts are kept (default: beside the
+  world file; empty = keep none). `GET /comm/usage` shows them as a table.
 - `SANDBOX_ROOM`, `SANDBOX_RESET_MINS`, `ROOM_EXPIRE_DAYS`,
   `EMPTY_ROOM_EXPIRE_HOURS`: the sandbox and how long visitors' rooms are kept
   (see SECURITY.md).

@@ -32,7 +32,7 @@ const shelf_merge = require('./shelf-merge.js')
 
 const PORT = process.env.PORT ? +process.env.PORT : 8080
 // The room a viewer lands in when an address names this server but no room.
-const HOME_ROOM = process.env.HOME_ROOM || 'meadow'
+const HOME_ROOM = process.env.HOME_ROOM || 'atrium'
 
 // ---------- limits and safety switches (all settable by env) ----------
 // A server is open to the internet and anyone may write to it, so every
@@ -2083,6 +2083,9 @@ seed_room('cave', (x, y) => {
     return tile_ref(r < 3.2 ? 'lava' : 'stone')
 }, { north: 'meadow', east: 'sea' }, WORLD_LIB)
 
+// ---------- the showcase rooms (rooms/) ----------
+require('./rooms')({ PRELUDE: SH_PRELUDE, WORLD_LIB, tile_ref, tile_door, seed_room })
+
 // ---------- assign world offsets via BFS from `meadow` ----------
 //
 // Each room gets a `world_offset: [x, y]` in its shelf. Adjacent rooms
@@ -3054,7 +3057,9 @@ async function handle_message(sid, msg, ctx) {
         // ── quotas ──
         const in_val = incoming[0]
         const touches_world = Object.keys(in_val).some(k => k !== 'users')
+        let made_room = false
         if (room_is_empty(r)) {
+            made_room = true
             // this write creates the room
             // (standing somewhere does not make it a room: a viewer with a
             // stale copy of a removed room would otherwise bring back a husk)
@@ -3101,6 +3106,7 @@ async function handle_message(sid, msg, ctx) {
             }
         }
         const change = shelf_merge(r.shelf, incoming)
+        if (signer) usage_write(signer, touches_world, made_room, in_val)
         if (touches_world) r.bytes = null // re-measure on next use
         if (change) {
             broadcast_to_room(msg.key, { key: msg.key, op: 'change', change })
@@ -3129,6 +3135,77 @@ async function handle_message(sid, msg, ctx) {
             }
         }
     }
+}
+
+// ---------- usage counts ----------
+// One row of numbers per day (UTC), so whoever runs this can tell whether
+// anyone comes, whether they make things, and whether they come back.
+// No addresses are kept, and no keys: a visitor is a short hash of their
+// public key plus the day it was first seen here.
+const usage_day_name = (t) => new Date(t).toISOString().slice(0, 10)
+function usage_day() {
+    const day = usage_day_name(Date.now())
+    if (usage.today.day !== day) {
+        usage.today = { day, seen: {} }
+        const names = Object.keys(usage.days).sort()
+        for (const d of names.slice(0, Math.max(0, names.length - USAGE_KEEP_DAYS))) delete usage.days[d]
+    }
+    if (!usage.days[day]) usage.days[day] = { visitors: 0, returning: 0, makers: 0, connections: 0, peak: 0,
+                                            rooms_made: 0, shaders: 0, edits: 0 }
+    usage_dirty = true
+    return usage.days[day]
+}
+function usage_connection() {
+    const d = usage_day()
+    d.connections++
+    if (sessions.size > d.peak) d.peak = sessions.size
+}
+// an accepted, signed write
+function usage_write(pub, touches_world, made_room, in_val) {
+    const d = usage_day()
+    const id = require('crypto').createHash('sha256').update(String(pub)).digest('base64url').slice(0, 16)
+    const seen = usage.today.seen
+    if (!seen[id]) {
+        seen[id] = 1
+        d.visitors++
+        const first = usage.first_seen[id]
+        if (first && first < usage.today.day) d.returning++
+        else if (!first && Object.keys(usage.first_seen).length < USAGE_MAX_KEYS) usage.first_seen[id] = usage.today.day
+    }
+    if (touches_world) {
+        if (seen[id] !== 2) { seen[id] = 2; d.makers++ }
+        d.edits++
+        if (made_room) d.rooms_made++
+        if (is_plain_obj(in_val.lib))
+            for (const e of Object.values(in_val.lib)) if (is_plain_obj(e) && typeof e.src === 'string') d.shaders++
+    }
+}
+function save_usage() {
+    if (!USAGE_FILE || !usage_dirty) return
+    try {
+        const tmp = USAGE_FILE + '.tmp'
+        fs.writeFileSync(tmp, JSON.stringify(usage))
+        fs.renameSync(tmp, USAGE_FILE)
+        usage_dirty = false
+    } catch (e) { console.log('usage: save FAILED:', e.message) }
+}
+setInterval(save_usage, 60e3).unref()
+const USAGE_COLS = ['visitors', 'returning', 'makers', 'rooms_made', 'shaders', 'edits', 'connections', 'peak']
+function usage_text() {
+    usage_day()
+    const names = Object.keys(usage.days).sort().reverse().slice(0, 60)
+    const pad = (x, n) => String(x).padStart(n)
+    const lines = ['day (UTC)   ' + USAGE_COLS.map(c => pad(c, c.length + 2)).join('')]
+    for (const d of names) lines.push(d + '  ' + USAGE_COLS.map(c => pad(usage.days[d][c] || 0, c.length + 2)).join(''))
+    return lines.join('\n') + `
+
+visitors     people (keys) who did anything that day, walking included
+returning    of those, how many were first seen on an earlier day
+makers       of those, how many changed a room
+rooms_made   new rooms            shaders   shaders written or changed
+edits        accepted changes to rooms
+connections  pages opened         peak      most connected at once
+`
 }
 
 const handle_request = async (req, res) => {
@@ -3160,6 +3237,10 @@ const handle_request = async (req, res) => {
     }
 
     // numbers for whoever runs the server: load, and how sending is going
+    if (u.pathname === '/comm/usage' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' })
+        return res.end(usage_text())
+    }
     if (u.pathname === '/comm/stats' && req.method === 'GET') {
         let blocked = 0
         for (const x of sessions.values()) if (x.blocked) blocked++
@@ -3186,6 +3267,7 @@ const handle_request = async (req, res) => {
         const sid = new_sid()
         const sess = { res, subs: new Set() }
         sessions.set(sid, sess)
+        usage_connection()
         res.write(`data: ${JSON.stringify({ op: 'hello', sid, home: HOME_ROOM,
             sandbox: (SANDBOX_ROOM && valid_key(SANDBOX_ROOM)) ? SANDBOX_ROOM : undefined,
             conjure: CONJURE || undefined,
@@ -3300,6 +3382,18 @@ setInterval(() => {
 // from the snapshot) still appear. Stale user records load too, but the
 // 30s GC clears them right after boot.
 const WORLD_FILE = process.env.WORLD_FILE || path.join(__dirname, 'world.json')
+// usage counts (see usage_day): kept beside the world file
+const USAGE_FILE = process.env.USAGE_FILE === '' ? null
+    : (process.env.USAGE_FILE || WORLD_FILE.replace(/\.json$/, '') + '.usage.json')
+const USAGE_KEEP_DAYS = 400, USAGE_MAX_KEYS = 200000
+let usage = { days: {}, first_seen: {}, today: { day: '', seen: {} } }
+let usage_dirty = false
+try {
+    if (USAGE_FILE && fs.existsSync(USAGE_FILE)) {
+        const u = JSON.parse(fs.readFileSync(USAGE_FILE, 'utf8'))
+        if (u && is_plain_obj(u.days) && is_plain_obj(u.first_seen) && is_plain_obj(u.today)) usage = u
+    }
+} catch (e) { console.log('usage: could not read', USAGE_FILE, e.message) }
 let world_dirty = false
 function mark_dirty() { world_dirty = true }
 
@@ -3445,7 +3539,7 @@ setInterval(() => {
 
 setInterval(() => { if (world_dirty) save_world('interval') }, 10000)
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => { save_world(sig); process.exit(0) })
+    process.on(sig, () => { save_world(sig); save_usage(); process.exit(0) })
 }
 
 // Whatever slips through: log it and keep serving. A crash loses everyone's

@@ -36,7 +36,12 @@ server's home room".
   `door: { "room": LINK, "x": 3, "y": 4 }`.
 - **A shader** defines `vec4 user_main(vec2 uv)`, with `uv` running 0..1 over
   the thing being drawn. Tiles, avatars and the world frame all use this one
-  contract.
+  contract. The source is GLSL ES 1.00 (WebGL 1), which every viewer can run.
+  A source whose first line is `#version 300 es` is GLSL ES 3.00 instead and
+  needs a viewer with WebGL 2; write ES 1.00 unless you need the newer
+  language. (The reference viewer wraps code pasted in Shadertoy's `mainImage`
+  form into this contract before storing it, so what is stored is always a
+  plain `user_main` shader.)
 - **LINK** is a room address as in section 1.
 - **users** holds who is standing in the room. A viewer writes only its own
   record, and refreshes `pos.t` while present; stale records are dropped.
